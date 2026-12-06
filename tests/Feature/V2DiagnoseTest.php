@@ -615,6 +615,48 @@ class V2DiagnoseTest extends TestCase
         $this->artisan('v2:evaluate', ['--queue' => true, '--per-class' => 2, '--classes' => 'ILC', '--seed' => 7]);
         $this->assertEqualsCanonicalizing($runs->pluck('sample_id')->all(),
             V2Diagnosis::where('status', 'queued')->pluck('sample_id')->all());
+
+        // Chosen slides, seen ones included, for a paired comparison: new runs,
+        // still blind, the reason written into each run's stage log.
+        V2Diagnosis::where('status', 'queued')->delete();
+        $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => "{$seen->id},{$tuning->id}",
+            '--note' => 'speed test, fast mode'])->assertSuccessful();
+        $paired = V2Diagnosis::where('status', 'queued')->get();
+        $this->assertEqualsCanonicalizing([$seen->id, $tuning->id], $paired->pluck('sample_id')->all());
+        $this->assertSame(['Breast', 'H&E', null], [$paired[0]->organ, $paired[0]->stain, $paired[0]->age]);
+        $this->assertStringContainsString('speed test, fast mode', $paired[0]->stage_message);
+        $this->assertNull($paired[0]->claude_model, 'the configured model unless one is given');
+        $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => '999999'])->assertFailed();
+
+        // A model comparison: the runs keep the model they were queued with.
+        V2Diagnosis::where('status', 'queued')->delete();
+        $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => (string) $seen->id,
+            '--model' => 'claude-sonnet-5-5'])->assertSuccessful();
+        $this->assertSame('claude-sonnet-5-5', V2Diagnosis::where('status', 'queued')->value('claude_model'));
+    }
+
+    public function test_fast_mode_is_asked_for_only_when_configured(): void
+    {
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        config(['v2_diagnose.claude.fast_mode' => false]);
+        $this->assertNotContains('--settings', $runner->claudeCommand());
+
+        config(['v2_diagnose.claude.fast_mode' => true]);
+        $cmd = $runner->claudeCommand('sess-1');
+        $at = array_search('--settings', $cmd, true);
+        $this->assertNotFalse($at);
+        $this->assertSame(['fastMode' => true], json_decode($cmd[$at + 1], true));
+        // The confinement is unchanged by it.
+        foreach (['--restricted', '--strict-mcp-config', 'dontAsk', '--allowedTools', '--disallowedTools'] as $flag) {
+            $this->assertContains($flag, $cmd);
+        }
+        $this->assertSame(['--resume', 'sess-1'], array_slice($cmd, -2));
+
+        // The run's own model, when it has one, else the configured one.
+        config(['v2_diagnose.claude.model' => 'claude-opus-5-5']);
+        $model = fn (array $c) => $c[array_search('--model', $c, true) + 1];
+        $this->assertSame('claude-opus-5-5', $model($runner->claudeCommand()));
+        $this->assertSame('claude-sonnet-5-5', $model($runner->claudeCommand(null, 'claude-sonnet-5-5')));
     }
 
     public function test_the_report_counts_tuning_slides_and_void_runs_apart(): void

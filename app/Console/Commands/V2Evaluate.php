@@ -38,6 +38,9 @@ class V2Evaluate extends Command
         {--prompt= : report on this prompt version only (default: the current one)}
         {--all-versions : report on every run, whatever its prompt version}
         {--written : with --queue, only slides whose case has a written pathology report to check the answer against}
+        {--samples= : with --queue, these sample ids (comma-separated) instead of a random pick: new runs on slides already run, for a paired comparison}
+        {--note= : with --queue, why the batch was run, written into each run\'s stage log}
+        {--model= : with --queue, the model these runs use instead of the configured one (a comparison)}
         {--dry-run : with --queue, list the pick and stop}';
 
     protected $description = 'Score V2 Diagnose on unseen archive slides, or queue a blind batch of them';
@@ -69,6 +72,16 @@ class V2Evaluate extends Command
             ->groupBy(fn ($s) => V2Diagnosis::classOf($s));
 
         $picked = collect();
+        if ($this->option('samples') !== null) {
+            $ids = array_values(array_filter(array_map('intval', explode(',', (string) $this->option('samples')))));
+            $picked = Sample::with(['organ:id,name', 'stain:id,name', 'category:id,label_en', 'diseaseSubtype:id,name'])
+                ->whereIn('id', $ids)->get();
+            if ($missing = array_diff($ids, $picked->pluck('id')->all())) {
+                $this->error('No such samples: ' . implode(', ', $missing));
+                return self::FAILURE;
+            }
+            $classes = [];
+        }
         foreach ($classes as $class) {
             $have = $pool->get($class, collect());
             if ($have->count() < $per) {
@@ -87,8 +100,10 @@ class V2Evaluate extends Command
 
         foreach ($picked as $s) {
             $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => $s->organ?->name,
-                'stain' => $s->stain?->name, 'status' => 'queued']);
-            $run->stage('queued', 'Queued — blind evaluation batch (seed ' . $seed . ').');
+                'stain' => $s->stain?->name, 'status' => 'queued', 'claude_model' => $this->option('model') ?: null]);
+            $run->stage('queued', 'Queued — blind evaluation batch ('
+                . ($this->option('samples') !== null ? 'chosen slides' : 'seed ' . $seed) . ')'
+                . ($this->option('note') ? ': ' . $this->option('note') : '') . '.');
             RunV2Diagnosis::dispatch($run->id);
         }
         $this->info("{$picked->count()} runs queued. Report when they finish: php artisan v2:evaluate");

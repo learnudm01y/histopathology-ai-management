@@ -117,7 +117,8 @@ class RunV2Diagnosis implements ShouldQueue
             $prompt = $runner->buildPrompt($run);
             file_put_contents($runner->runDir($run) . '/prompt.md', $prompt);
             file_put_contents($runner->runDir($run) . '/prompt_version', $runner->promptVersion());
-            $run->update(['prompt' => $prompt, 'claude_model' => config('v2_diagnose.claude.model')]);
+            // A run queued for a model comparison keeps the model it was given.
+            $run->update(['prompt' => $prompt, 'claude_model' => $run->claude_model ?: config('v2_diagnose.claude.model')]);
             $run->stage('analysing', "Sending {$run->patches} tiles to the AI analysis model.");
             $sheets = (int) ceil($run->patches / 16);
             $runner->mark($run, 'survey', 'Sending the tiles to the AI analysis model', 0, $sheets);
@@ -267,6 +268,17 @@ class RunV2Diagnosis implements ShouldQueue
         $usage = $run->usage ?? [];
         foreach (['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as $k) {
             $usage[$k] = ($usage[$k] ?? 0) + (int) ($out['usage'][$k] ?? 0);
+        }
+        // Which speed actually served the call ("fast" or "standard"), and why
+        // fast mode was off when it was: asking for it does not guarantee it.
+        if (isset($out['usage']['speed'])) {
+            $usage['speed'] = isset($usage['speed']) && $usage['speed'] !== $out['usage']['speed']
+                ? 'mixed' : $out['usage']['speed'];
+        }
+        foreach (['fast_mode_state', 'fast_mode_disabled_reason'] as $k) {
+            if (isset($out[$k])) {
+                $usage[$k] = $out[$k];
+            }
         }
 
         $run->update([

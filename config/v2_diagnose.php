@@ -23,6 +23,9 @@ return [
         // Absolute path is safest under a queue worker, whose PATH is not yours.
         'binary'    => env('V2_CLAUDE_BIN', 'claude'),
         'model'     => env('V2_CLAUDE_MODEL', 'claude-opus-5-5'),
+        // Fast mode: the same model, output up to ~2.5x faster, at its own
+        // (higher) rate. The Claude call was ~70% of a run's time (2026-12-06).
+        'fast_mode' => (bool) env('V2_CLAUDE_FAST_MODE', false),
         // A ceiling on how much one call may consume, measured in the CLI's
         // API-price estimate (it applies on a subscription login too, where
         // nothing is billed: there it simply stops a run that goes on too long).

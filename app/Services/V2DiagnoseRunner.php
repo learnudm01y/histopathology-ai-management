@@ -524,10 +524,14 @@ class V2DiagnoseRunner
      * other folders (V2_SANDBOX), and every tool call is recorded and checked
      * independently of the CLI's own enforcement (tool_calls.jsonl).
      */
-    public function claude(V2Diagnosis $run, string $prompt, ?string $resume = null): array
+    /**
+     * The CLI call claude() makes, without the prompt (sent on stdin). $model
+     * is the run's own (set when it was queued for a comparison), else the
+     * configured one.
+     */
+    public function claudeCommand(?string $resume = null, ?string $model = null): array
     {
         $cfg = config('v2_diagnose.claude');
-        $dir = $this->runDir($run);
         $py = $this->pythonBin();
 
         // --restricted ignores the worker user's own Claude settings (whose
@@ -540,7 +544,16 @@ class V2DiagnoseRunner
             // page's progress is read from; its last line is the same result
             // object that plain json output returns.
             '--output-format', 'stream-json', '--verbose',
-            '--model', $cfg['model'],
+            '--model', $model ?: $cfg['model'],
+        ];
+        if (! empty($cfg['fast_mode'])) {
+            // Same model, faster output. Headless runs must opt in per call
+            // (without it the result reports fast_mode_disabled_reason
+            // "sdk_opt_in_required"); the speed that served the call is
+            // recorded in the run's usage.
+            array_push($cmd, '--settings', '{"fastMode":true}');
+        }
+        array_push($cmd,
             '--max-budget-usd', (string) $cfg['max_budget_usd'],
             '--restricted', '--strict-mcp-config',
             '--permission-mode', 'dontAsk',
@@ -552,12 +565,20 @@ class V2DiagnoseRunner
             "Bash({$py} tools/v2_tools.py survey .:*)",
             "Bash({$py} tools/v2_tools.py validate .:*)",
             '--disallowedTools', 'WebFetch', 'WebSearch',
-        ];
+        );
         if ($resume) {
             array_push($cmd, '--resume', $resume);
         }
+        return $cmd;
+    }
 
-        $env = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' => '1', 'V2_SANDBOX' => '1'];
+    public function claude(V2Diagnosis $run, string $prompt, ?string $resume = null): array
+    {
+        $cfg = config('v2_diagnose.claude');
+        $dir = $this->runDir($run);
+        $cmd = $this->claudeCommand($resume, $run->claude_model);
+
+        $env =['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' => '1', 'V2_SANDBOX' => '1'];
         if (! empty($cfg['home'])) {
             $env['HOME'] = $cfg['home'];
         }
