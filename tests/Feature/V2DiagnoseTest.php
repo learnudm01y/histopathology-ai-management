@@ -270,6 +270,29 @@ class V2DiagnoseTest extends TestCase
             ->assertOk()->assertJsonPath('samples.0.id', $s->id)->assertJsonPath('samples.0.runs.0.status', 'queued');
     }
 
+    public function test_the_run_page_reads_the_summary_never_the_drawing(): void
+    {
+        // On a large slide the tumour mask in view.json took ~100 MB to decode,
+        // past the page's memory limit. The page reads view_meta.json; the
+        // browser loads view.json on its own.
+        $s = $this->sample();
+        $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
+            'diagnosis_code' => 'IDC', 'diagnosis' => 'IDC — invasive carcinoma NST', 'confidence' => 0.8]);
+        $dir = "{$this->runs}/{$run->id}";
+        File::ensureDirectoryExists($dir);
+        file_put_contents("{$dir}/final.json", '{}');
+        touch("{$dir}/final.json", time() - 60);
+        file_put_contents("{$dir}/view.json", 'unreadable: the page must not open this file');
+        file_put_contents("{$dir}/heat.json", '{"grid":50,"model":{},"density":{}}');
+        file_put_contents("{$dir}/view_meta.json", json_encode(['coverage' => ['tissue_read' => 0.998, 'tumour_tiles' => 7]]));
+        $run->update(['run_dir' => $dir]);
+
+        $this->actingAs($this->user);
+        $this->get("/admin/v2-diagnose/{$run->id}")->assertOk()
+            ->assertSee('99.8% of the slide')->assertSee('7 tumour tiles')
+            ->assertDontSee('Regions appear here when the run completes.');
+    }
+
     public function test_a_completed_run_serves_its_result_and_records(): void
     {
         $s = $this->sample();
@@ -284,6 +307,8 @@ class V2DiagnoseTest extends TestCase
         file_put_contents("{$dir}/view.json", json_encode(['slide_width' => 1000, 'regions' => [['id' => 'R1']],
             'tumour_mask' => ['polygons' => []], 'coverage' => ['tissue_read' => 0.998, 'tumour_tiles' => 3]]));
         file_put_contents("{$dir}/heat.json", json_encode(['grid' => 50, 'model' => ['P001' => base64_encode(str_repeat("\x80", 2500))], 'density' => []]));
+        file_put_contents("{$dir}/view_meta.json", json_encode(['slide_width' => 1000,
+            'coverage' => ['tissue_read' => 0.998, 'tumour_tiles' => 3]]));
         file_put_contents("{$dir}/prompt.md", 'the prompt');
         file_put_contents("{$dir}/view/P001.jpg", 'jpg');
         $run->update(['run_dir' => $dir]);
@@ -787,6 +812,7 @@ class V2DiagnoseTest extends TestCase
             touch("{$dir}/final.json", time() - 60);
             file_put_contents("{$dir}/view.json", json_encode(['regions' => [], 'tumour_mask' => ['polygons' => []], 'report' => $report]));
             file_put_contents("{$dir}/heat.json", '{"grid":50,"model":{},"density":{}}');
+            file_put_contents("{$dir}/view_meta.json", json_encode(['report' => $report]));
             file_put_contents("{$dir}/prompt_version", 'abc123');
             $run->update(['run_dir' => $dir]);
             return $run;

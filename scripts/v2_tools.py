@@ -1406,6 +1406,11 @@ def export(run: str, final: dict) -> dict:
     }
     save(os.path.join(run, "view.json"), view)
     save(os.path.join(run, "heat.json"), heat)
+    # What the server-rendered page reads: everything but the drawing. Decoding
+    # the tumour mask in PHP for the coverage line ran past its memory limit.
+    # Written last: the page takes its date as the date of all three files.
+    save(os.path.join(run, "view_meta.json"),
+         {k: v for k, v in view.items() if k not in ("tiles", "regions", "tumour_mask")})
     return {"view_bytes": os.path.getsize(os.path.join(run, "view.json")),
             "heat_bytes": os.path.getsize(os.path.join(run, "heat.json"))}
 

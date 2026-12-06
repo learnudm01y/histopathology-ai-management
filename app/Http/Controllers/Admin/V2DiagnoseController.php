@@ -574,14 +574,15 @@ class V2DiagnoseController extends Controller
     }
 
     /**
-     * Runs finished before view.json/heat.json existed get them — and the
-     * display check — built from their final.json on first view.
+     * Runs finished before view.json/heat.json/view_meta.json existed get
+     * them — and the display check — built from their final.json on first view.
+     * view_meta.json is written last, so its date stands for all three.
      */
     private function ensureViewerFiles(V2Diagnosis $run): void
     {
         $dir = $run->run_dir;
-        if (is_file("{$dir}/view.json") && is_file("{$dir}/heat.json")
-            && filemtime("{$dir}/view.json") >= filemtime("{$dir}/final.json")) {
+        if (is_file("{$dir}/view.json") && is_file("{$dir}/heat.json") && is_file("{$dir}/view_meta.json")
+            && filemtime("{$dir}/view_meta.json") >= filemtime("{$dir}/final.json")) {
             return;
         }
         try {

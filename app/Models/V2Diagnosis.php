@@ -201,15 +201,23 @@ class V2Diagnosis extends Model
     }
 
     /**
-     * The small drawing file (view.json): coverage, checks and warnings for
-     * the page, without reading the multi-megabyte final.json on every view.
+     * What the run page needs from the drawing: coverage, checks, warnings and
+     * the written report, from view_meta.json (a few kilobytes). view.json also
+     * holds the tumour mask, which on a large slide took ~100 MB to decode,
+     * past the page's memory limit, only to print the coverage line. The
+     * browser loads view.json itself. A run exported before view_meta.json
+     * existed falls back to view.json.
      */
     public function viewData(): ?array
     {
-        $path = $this->run_dir ? $this->run_dir . '/view.json' : null;
-        if (! $path || ! is_file($path)) {
+        if (! $this->run_dir) {
             return null;
         }
-        return json_decode((string) file_get_contents($path), true) ?: null;
+        foreach (['view_meta.json', 'view.json'] as $name) {
+            if (is_file($path = "{$this->run_dir}/{$name}")) {
+                return json_decode((string) file_get_contents($path), true) ?: null;
+            }
+        }
+        return null;
     }
 }
