@@ -266,6 +266,11 @@ class V2DiagnoseRunner
         file_put_contents("{$dir}/tiling.json", json_encode($tiling, JSON_PRETTY_PRINT));
         $meta['used_at'] = time();
         @file_put_contents("{$cache}/meta.json", json_encode($meta, JSON_PRETTY_PRINT));
+        // When the slide was prepared and what each part took: a run on a slide
+        // prepared in advance shows those times on its fetch, tile and prepare
+        // steps, after the cache entry itself is gone.
+        @file_put_contents("{$dir}/prepared.json", json_encode(
+            ['built_at' => $meta['built_at'] ?? null, 'seconds' => $meta['seconds'] ?? null]));
 
         $this->installTools($run);
         $run->update([
@@ -976,6 +981,25 @@ class V2DiagnoseRunner
         @rename("{$file}.tmp", $file);
     }
 
+    /**
+     * For a run on a slide prepared before it began: how long fetching,
+     * tiling and preparing took when the slide was prepared. Null when the
+     * run prepared the slide itself, or no record says otherwise. Runs from
+     * before prepared.json existed fall back to the cache entry, while its
+     * build is older than the run.
+     */
+    private function preparedEarlier(V2Diagnosis $run): ?array
+    {
+        $meta = $this->readJson($this->runDir($run) . '/prepared.json')
+            ?: $this->readJson($this->preparedDir($this->preparedKey($run)) . '/meta.json');
+        $began = $run->started_at?->timestamp;
+        if (! $began || ! isset($meta['built_at']) || (int) $meta['built_at'] >= $began) {
+            return null;
+        }
+        $s = (array) ($meta['seconds'] ?? []);
+        return ['fetching' => $s['fetch'] ?? null, 'tiling' => $s['tile'] ?? null, 'preparing' => $s['prepare'] ?? null];
+    }
+
     private function readJson(string $file): array
     {
         return is_file($file) ? (json_decode((string) @file_get_contents($file), true) ?: []) : [];
@@ -1062,6 +1086,7 @@ class V2DiagnoseRunner
         }
         $started['queued'] ??= $run->created_at?->timestamp;
         $waiting = in_array($status, ['waiting_slide', 'waiting_quota'], true);
+        $earlier = $this->preparedEarlier($run);
 
         $current = match ($status) {
             'completed' => 'finalising',
@@ -1110,9 +1135,14 @@ class V2DiagnoseRunner
                 }
             }
             $until ??= $status === 'completed' ? $run->finished_at?->timestamp : null;
+            $reused = $earlier !== null && array_key_exists($k, $earlier) && $state === 'done';
             $steps[] = [
                 'key' => $k, 'label' => self::STEPS[$k][0], 'state' => $state,
                 'seconds' => $state === 'done' && isset($started[$k]) && $until ? max(0, $until - $started[$k]) : null,
+                // Done before this run, when the slide was prepared in advance,
+                // and how long it took then.
+                'reused' => $reused,
+                'earlier' => $reused && $earlier[$k] !== null ? (int) round($earlier[$k]) : null,
             ];
         }
 

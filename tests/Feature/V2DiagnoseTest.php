@@ -635,6 +635,36 @@ class V2DiagnoseTest extends TestCase
         $this->assertSame('claude-sonnet-5-5', V2Diagnosis::where('status', 'queued')->value('claude_model'));
     }
 
+    public function test_steps_done_in_advance_show_the_time_they_took_then(): void
+    {
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $s = $this->sample();
+        $make = function (int $builtAgo) use ($s, $runner) {
+            $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
+                'started_at' => now()->subMinutes(3), 'finished_at' => now()]);
+            $dir = "{$this->runs}/{$run->id}";
+            File::ensureDirectoryExists($dir);
+            file_put_contents("{$dir}/prepared.json", json_encode(['built_at' => time() - $builtAgo,
+                'seconds' => ['fetch' => 20, 'tile' => 25.5, 'prepare' => 57.9]]));
+            file_put_contents("{$dir}/progress.json", json_encode(['started' => ['survey' => time() - 170]]));
+            $run->update(['run_dir' => $dir]);
+            return collect($runner->progress($run)['steps'])->keyBy('key');
+        };
+
+        // Prepared an hour before the run: fetch, tile and prepare were not done
+        // by it, and show what they took then.
+        $steps = $make(3600);
+        $this->assertSame([true, 20], [$steps['fetching']['reused'], $steps['fetching']['earlier']]);
+        $this->assertSame([true, 26], [$steps['tiling']['reused'], $steps['tiling']['earlier']]);
+        $this->assertSame([true, 58], [$steps['preparing']['reused'], $steps['preparing']['earlier']]);
+        $this->assertFalse($steps['survey']['reused']);
+
+        // Prepared by the run itself (finished after it began): its own times stand.
+        $steps = $make(60);
+        $this->assertFalse($steps['fetching']['reused']);
+        $this->assertNull($steps['fetching']['earlier']);
+    }
+
     public function test_fast_mode_is_asked_for_only_when_configured(): void
     {
         $runner = app(\App\Services\V2DiagnoseRunner::class);

@@ -162,7 +162,8 @@ window.V2Flow = (function () {
     var total = P.finished && P.began ? P.finished - P.began : null;
     if (P.status === 'completed') {
       q.title.textContent = 'How this result was reached';
-      q.sub.textContent = 'All ' + n + ' steps completed' + (total !== null ? ' in ' + dur(total) : '');
+      q.sub.textContent = 'All ' + n + ' steps completed' + (total !== null ? ' in ' + dur(total) : '')
+        + ((P.steps || []).some(function (s) { return s.reused; }) ? ' · the slide was prepared in advance' : '');
     } else if (P.status === 'failed') {
       q.title.textContent = 'Analysis workflow';
       q.sub.textContent = 'Stopped at step ' + (at + 1) + ' of ' + n + ' — ' + m.label;
@@ -183,12 +184,16 @@ window.V2Flow = (function () {
         if (st === 'waiting' && !P.since) t.textContent = 'waiting';
       } else {
         since(t, null);
-        t.textContent = st === 'done' && s.seconds != null ? dur(s.seconds) : st === 'failed' ? 'stopped here' : '';
+        // A step done in advance, when the slide was prepared: its time then.
+        t.textContent = s.reused ? 'in advance' + (s.earlier != null ? ' · ' + dur(s.earlier) : '')
+          : st === 'done' && s.seconds != null ? dur(s.seconds) : st === 'failed' ? 'stopped here' : '';
       }
       var line = li.querySelector('.wf-line i');
       line.style.width = (st === 'done' ? 100 : st === 'active' && P.frac != null ? Math.round(P.frac * 100) : 0) + '%';
       li.title = meta.label + ' — ' + meta.hint
-        + (st === 'done' && s.seconds != null ? ' (took ' + dur(s.seconds) + ')' : '');
+        + (s.reused ? ' (done before this run, when the slide was prepared'
+            + (s.earlier != null ? ': took ' + dur(s.earlier) : '') + '; this run reused it)'
+          : st === 'done' && s.seconds != null ? ' (took ' + dur(s.seconds) + ')' : '');
     });
 
     // What is happening right now, while it runs.
