@@ -11,7 +11,6 @@
     <link rel="stylesheet" href="{{ asset('admin-assets/vendors/iconfonts/ionicons/dist/css/ionicons.css') }}">
     <link rel="stylesheet" href="{{ asset('admin-assets/vendors/iconfonts/flag-icon-css/css/flag-icon.min.css') }}">
     <link rel="stylesheet" href="{{ asset('admin-assets/vendors/css/vendor.bundle.base.css') }}">
-    <link rel="stylesheet" href="{{ asset('admin-assets/vendors/css/vendor.bundle.addons.css') }}">
 
     {{-- page-level css --}}
     @stack('styles')
@@ -38,7 +37,6 @@
 
     {{-- plugins:js --}}
     <script src="{{ asset('admin-assets/vendors/js/vendor.bundle.base.js') }}"></script>
-    <script src="{{ asset('admin-assets/vendors/js/vendor.bundle.addons.js') }}"></script>
 
     {{-- shared js --}}
     <script src="{{ asset('admin-assets/js/shared/off-canvas.js') }}"></script>
