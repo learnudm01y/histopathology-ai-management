@@ -71,7 +71,7 @@ class V2DiagnoseController extends Controller
         // Demo portal runs are outside visitors' slides with no recorded
         // diagnosis: they are not part of this page's results or its tally.
         $outcomes = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
-            ->get(['id', 'sample_id', 'status', 'diagnosis_code'])
+            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check'])   // the verdict reads the type check
             ->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
         $tally = ['correct' => 0, 'partial' => 0, 'wrong' => 0, 'review' => 0];
         foreach ($outcomes as $o) {
@@ -286,7 +286,7 @@ class V2DiagnoseController extends Controller
     {
         $bySample = $samples->keyBy('id');
         return V2Diagnosis::whereIn('sample_id', $bySample->keys())->latest('id')
-            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at'])
+            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check'])
             ->each(fn ($r) => $r->setRelation('sample', $bySample[$r->sample_id]))
             ->groupBy('sample_id');
     }

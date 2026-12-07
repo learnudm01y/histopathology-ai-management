@@ -1177,10 +1177,12 @@ class V2DiagnoseTest extends TestCase
         config(['v2_diagnose.type_check.enabled' => false]);
         $this->assertFalse($runner->needsTypeCheck('IDC'));
 
-        // The list says so beside the answer.
+        // The list says so beside the answer, and its tally counts the same way
+        // (it once loaded the runs without the check and still counted them wrong).
         $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
             ->assertSee('type not confirmed — second reading: ILC')
-            ->assertSee('type confirmed by a second, independent reading');
+            ->assertSee('type confirmed by a second, independent reading')
+            ->assertSee('1 correct')->assertSee('2 partial')->assertSee('3 wrong');
     }
 
     public function test_a_finished_breast_carcinoma_is_type_checked_before_its_slide_is_dropped(): void
