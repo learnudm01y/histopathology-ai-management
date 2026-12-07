@@ -68,7 +68,9 @@ class V2DiagnoseController extends Controller
         // Every run in the filter, sorted by outcome. The verdict is worked
         // out in PHP (it compares codes against the recorded diagnosis), so
         // the outcome filter picks ids here and the page queries those.
-        $outcomes = V2Diagnosis::with($withTruth)->when($any, $filtered)
+        // Demo portal runs are outside visitors' slides with no recorded
+        // diagnosis: they are not part of this page's results or its tally.
+        $outcomes = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
             ->get(['id', 'sample_id', 'status', 'diagnosis_code'])
             ->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
         $tally = ['correct' => 0, 'partial' => 0, 'wrong' => 0, 'review' => 0];
@@ -88,7 +90,7 @@ class V2DiagnoseController extends Controller
 
         $out = (string) $request->input('r_out') ?: null;
         $f['out'] = $out;
-        $runs = V2Diagnosis::with($withTruth)->when($any, $filtered)
+        $runs = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
             ->when($out, fn ($q) => $q->whereIn('id', $outcomes->filter(fn ($o) => $o === $out)->keys()->all() ?: [0]))
             ->latest('id')->paginate(25)->withQueryString()->fragment('results');
 

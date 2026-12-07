@@ -18,6 +18,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Custom middleware aliases
         $middleware->alias([
             'verify.server.api_key' => \App\Http\Middleware\VerifyServerApiKey::class,
+            'verify.demo_portal'    => \App\Http\Middleware\VerifyDemoPortalToken::class,
         ]);
 
         // The API guard is stateless; disable CSRF for /api/* routes.

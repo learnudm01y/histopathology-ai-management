@@ -20,7 +20,11 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class VerifyServerApiKey
 {
-    public function handle(Request $request, Closure $next): Response
+    /**
+     * $also: 'portal' lets the demo portal's token in as well (read-only
+     * routes: health, taxonomy), as `verify.server.api_key:portal`.
+     */
+    public function handle(Request $request, Closure $next, string ...$also): Response
     {
         $token = $this->extractToken($request);
 
@@ -38,6 +42,11 @@ class VerifyServerApiKey
             ->first(function (ServerName $s) use ($token) {
                 return hash_equals((string) $s->api_key, (string) $token);
             });
+
+        if (!$server && in_array('portal', $also, true) && VerifyDemoPortalToken::matches($request)) {
+            $request->attributes->set('client', 'demo-portal');
+            return $next($request);
+        }
 
         if (!$server) {
             return response()->json([

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\DemoPortalController;
 use App\Http\Controllers\Api\V1\FeatureExtractionApiController;
 use App\Http\Controllers\Api\V1\InferenceApiController;
 use App\Http\Controllers\Api\V1\TaxonomyApiController;
@@ -25,6 +26,12 @@ use Illuminate\Support\Facades\Route;
 |   GET  /api/v1/feature-extraction/jobs/{sample}   – read current status
 |   GET  /api/v1/taxonomy[/organs|stains|reference|resolve] – classification vocabulary
 |   …plus training/inference callbacks — full reference at /docs/api
+|
+| Demo portal (config demo_portal.token; also accepted on health + taxonomy)
+|--------------------------------------------------------------------------
+|   GET  /api/v1/demo/health
+|   POST /api/v1/demo/analyses                      – start (idempotent on reference)
+|   GET  /api/v1/demo/analyses/{ref}[/result|/files/{name}]
 */
 
 // Public health-check (no auth) — useful for connectivity tests.
@@ -36,11 +43,42 @@ Route::get('/health', function () {
     ]);
 });
 
+// Read-only routes the demo portal's token may also call.
 Route::prefix('v1')
-    ->middleware('verify.server.api_key')
+    ->middleware('verify.server.api_key:portal')
     ->group(function () {
         Route::get('/health', [FeatureExtractionApiController::class, 'health']);
 
+        // Classification vocabulary — read-only, for systems labelling slides
+        // before they send them in. Documented at /docs/api.
+        Route::prefix('taxonomy')->group(function () {
+            Route::get('/',          [TaxonomyApiController::class, 'tree'])->name('api.taxonomy.tree');
+            Route::get('/organs',    [TaxonomyApiController::class, 'organs'])->name('api.taxonomy.organs');
+            Route::get('/stains',    [TaxonomyApiController::class, 'stains'])->name('api.taxonomy.stains');
+            Route::get('/reference', [TaxonomyApiController::class, 'reference'])->name('api.taxonomy.reference');
+            Route::get('/resolve',   [TaxonomyApiController::class, 'resolve'])->name('api.taxonomy.resolve');
+        });
+    });
+
+// The demo portal (config/demo_portal.php): its own token. It submits a
+// slide by hand-over path, polls the status and fetches the result files.
+Route::prefix('v1/demo')
+    ->middleware('verify.demo_portal')
+    ->group(function () {
+        $ref = '[A-Za-z0-9_-]{1,64}';
+        Route::get('/health', [DemoPortalController::class, 'health'])->name('api.demo.health');
+        Route::post('/analyses', [DemoPortalController::class, 'store'])->name('api.demo.analyses.store');
+        Route::get('/analyses/{reference}', [DemoPortalController::class, 'show'])
+            ->where('reference', $ref)->name('api.demo.analyses.show');
+        Route::get('/analyses/{reference}/result', [DemoPortalController::class, 'result'])
+            ->where('reference', $ref)->name('api.demo.analyses.result');
+        Route::get('/analyses/{reference}/files/{name}', [DemoPortalController::class, 'file'])
+            ->where(['reference' => $ref, 'name' => '[a-z0-9.-]{1,32}'])->name('api.demo.analyses.file');
+    });
+
+Route::prefix('v1')
+    ->middleware('verify.server.api_key')
+    ->group(function () {
         Route::prefix('feature-extraction')->group(function () {
             Route::post('/report', [FeatureExtractionApiController::class, 'report'])
                 ->name('api.feature-extraction.report');
@@ -59,16 +97,6 @@ Route::prefix('v1')
                 ->name('api.training.progress');
             Route::post('/report', [TrainingApiController::class, 'report'])
                 ->name('api.training.report');
-        });
-
-        // Classification vocabulary — read-only, for systems labelling slides
-        // before they send them in. Documented at /docs/api.
-        Route::prefix('taxonomy')->group(function () {
-            Route::get('/',          [TaxonomyApiController::class, 'tree'])->name('api.taxonomy.tree');
-            Route::get('/organs',    [TaxonomyApiController::class, 'organs'])->name('api.taxonomy.organs');
-            Route::get('/stains',    [TaxonomyApiController::class, 'stains'])->name('api.taxonomy.stains');
-            Route::get('/reference', [TaxonomyApiController::class, 'reference'])->name('api.taxonomy.reference');
-            Route::get('/resolve',   [TaxonomyApiController::class, 'resolve'])->name('api.taxonomy.resolve');
         });
 
         // Inference callbacks — called by RunPod CLAM server after inference completes

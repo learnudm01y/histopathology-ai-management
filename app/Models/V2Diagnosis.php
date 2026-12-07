@@ -17,7 +17,7 @@ class V2Diagnosis extends Model
     public const RUNNING = ['queued', 'waiting_slide', 'waiting_quota', 'tiling', 'preparing', 'analysing', 'finalising'];
 
     protected $fillable = [
-        'sample_id', 'user_id', 'organ', 'stain', 'age', 'sex', 'race', 'clinical_notes',
+        'sample_id', 'user_id', 'origin', 'external_ref', 'organ', 'stain', 'age', 'sex', 'race', 'clinical_notes',
         'status', 'stage_message', 'events',
         'wsi_path', 'slide_width', 'slide_height', 'base_mpp', 'patch_size', 'target_mpp',
         'scale_l0', 'patches', 'run_dir',

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\V2Diagnosis;
+use App\Services\DemoPortal\DemoAnalyses;
 use App\Services\V2DiagnoseRunner;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -44,7 +45,9 @@ class RunV2Diagnosis implements ShouldQueue
                                 public readonly bool $analyseOnly = false)
     {
         $this->onConnection(config('v2_diagnose.queue_connection'));
-        $this->onQueue(config('v2_diagnose.queue'));
+        // Demo portal runs have a queue of their own, which the workers serve first.
+        $this->onQueue(V2Diagnosis::whereKey($runId)->value('origin') === DemoAnalyses::ORIGIN
+            ? config('demo_portal.queue') : config('v2_diagnose.queue'));
     }
 
     public function handle(V2DiagnoseRunner $runner): void
@@ -176,6 +179,14 @@ class RunV2Diagnosis implements ShouldQueue
                 $runner->ensureViewerFiles($run);
             } catch (\Throwable $e) {
                 Log::warning("[V2Diagnose] run #{$run->id}: viewer files left to the first view: {$e->getMessage()}");
+            }
+            // The portal's copy of the result, ready before the portal sees "completed".
+            if ($run->origin === DemoAnalyses::ORIGIN) {
+                try {
+                    app(DemoAnalyses::class)->export($run);
+                } catch (\Throwable $e) {
+                    Log::warning("[V2Diagnose] run #{$run->id}: portal export left to the first request: {$e->getMessage()}");
+                }
             }
             $run->stage('completed', 'Done — ' . ($final['regions'] ?? 0) . ' regions drawn on the slide.');
         } catch (\Throwable $e) {

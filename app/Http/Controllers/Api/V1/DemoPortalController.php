@@ -1,0 +1,116 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Services\DemoPortal\DemoAnalyses;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
+use Symfony\Component\HttpFoundation\Response;
+
+/**
+ * The demo portal's API (/api/v1/demo, verify.demo_portal).
+ *
+ * Responses are { "data": … } or { "error": { "code", "message" } }. Error
+ * messages are fixed text: nothing from a run's own log reaches the portal.
+ */
+class DemoPortalController extends Controller
+{
+    public function __construct(private readonly DemoAnalyses $analyses) {}
+
+    public function health(): JsonResponse
+    {
+        return response()->json(['data' => [
+            'status' => 'ok',
+            'model'  => (string) config('demo_portal.model_name'),
+            'queue'  => $this->analyses->queue(),
+            'time'   => now()->toIso8601String(),
+        ]]);
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        $v = Validator::make($request->all(), [
+            'reference'  => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
+            'slide_path' => ['required', 'string', 'max:1000'],
+            'organ'      => ['required', 'string', 'max:100', 'regex:/^[\pL\pN _-]+$/u'],
+            'stain'      => ['nullable', 'string', 'max:100'],
+        ]);
+        if ($v->fails()) {
+            return $this->error('VALIDATION_FAILED', 'The request is not valid.', 422, $v->errors()->toArray());
+        }
+        $in = $v->validated();
+
+        if ($run = $this->analyses->find($in['reference'])) {
+            return response()->json(['data' => $this->analyses->status($run)], 200);
+        }
+        $slide = $this->analyses->slide($in['slide_path']);
+        if (! $slide) {
+            return $this->error('SLIDE_NOT_READABLE', 'The slide cannot be read from the hand-over folder.', 422);
+        }
+        if ($this->analyses->atCapacity()) {
+            return $this->error('CAPACITY_REACHED', 'The daily analysis capacity has been reached. Try again tomorrow.', 429);
+        }
+
+        [$run, $created] = $this->analyses->submit($in['reference'], $slide, $in['organ'], $in['stain'] ?? null);
+        return response()->json(['data' => $this->analyses->status($run)], $created ? 202 : 200);
+    }
+
+    public function show(string $reference): JsonResponse
+    {
+        $run = $this->analyses->find($reference);
+        return $run ? response()->json(['data' => $this->analyses->status($run)]) : $this->notFound();
+    }
+
+    public function result(string $reference): JsonResponse
+    {
+        $run = $this->analyses->find($reference);
+        if (! $run) {
+            return $this->notFound();
+        }
+        if ($run->status !== 'completed') {
+            return $this->error('RESULT_NOT_READY', 'The analysis has not completed.', 409);
+        }
+        try {
+            return response()->json(['data' => $this->analyses->result($run)]);
+        } catch (\Throwable $e) {
+            Log::error("[DemoPortal] result of run #{$run->id}: {$e->getMessage()}");
+            return $this->error('RESULT_NOT_READY', 'The result is being prepared. Try again shortly.', 409);
+        }
+    }
+
+    public function file(string $reference, string $name): Response
+    {
+        $run = $this->analyses->find($reference);
+        if (! $run) {
+            return $this->notFound();
+        }
+        try {
+            $path = $this->analyses->file($run, $name);
+        } catch (\Throwable $e) {
+            Log::error("[DemoPortal] file {$name} of run #{$run->id}: {$e->getMessage()}");
+            return $this->error('RESULT_NOT_READY', 'The result is being prepared. Try again shortly.', 409);
+        }
+        if (! $path) {
+            return $this->notFound();
+        }
+        return response()->file($path, [
+            'Content-Type'  => str_ends_with($name, '.png') ? 'image/png' : 'image/jpeg',
+            'Cache-Control' => 'private, max-age=86400',
+        ]);
+    }
+
+    private function notFound(): JsonResponse
+    {
+        return $this->error('NOT_FOUND', 'No such analysis.', 404);
+    }
+
+    private function error(string $code, string $message, int $status, array $fields = []): JsonResponse
+    {
+        return response()->json(['error' => array_filter([
+            'code' => $code, 'message' => $message, 'fields' => $fields ?: null,
+        ])], $status);
+    }
+}
