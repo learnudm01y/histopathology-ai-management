@@ -1285,7 +1285,13 @@ class V2DiagnoseTest extends TestCase
         // Both directions stay guarded (run #36: true lumens in an IDC read as ILC; high-grade
         // IDC has few lumens and solid plasmacytoid sheets).
         $this->assertStringContainsString('True lumens in two or more separate invasive areas give IDC', $tpl);
-        $this->assertStringContainsString('give IDC even with few or no lumens', $tpl);
+        // Runs #190/#201: alveolar and solid ILC grow in smooth-edged nests, so a nest is judged inside.
+        $this->assertStringContainsString('not by its outline', $tpl);
+        $this->assertStringContainsString('Lumen-less nests and sheets give IDC only when their cells are cohesive inside', $tpl);
+        $this->assertStringContainsString('are alveolar or solid ILC', $tpl);
+        $check = file_get_contents(resource_path('prompts/v2_type_check.md'));
+        $this->assertStringContainsString('not its outline', $check);
+        $this->assertStringContainsString('are alveolar or solid ILC', $check);
         $this->assertStringContainsString('true lumens in N of M invasive zoom areas', $tpl);
         $this->assertStringContainsString('in-situ component usually shares', $tpl);
     }

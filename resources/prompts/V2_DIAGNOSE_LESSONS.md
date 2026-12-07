@@ -398,6 +398,21 @@ So the list goes from 6 wrong to 2 wrong, at the price of 4 right types shown
 as unconfirmed. The type is never certain on H&E; the check makes the
 platform say so when it is not.
 
+**The two the check missed, #190 and #201, both readings IDC.** Their crops at
+40x: #190 is pleomorphic ILC in solid and alveolar nests — large plasmacytoid
+cells, gaps between them inside the nests, intracytoplasmic lumina with mucin
+dots; #201 is nests of clear cells in collagen with single cells between them,
+and its report has extensive LCIS. Both readers judged the nests by their
+smooth outer edge, which step 4 of the rule itself sent to IDC ("smooth-edged
+nests give IDC even without lumens"). The check catches what one reading gets
+wrong by chance (images out of view, one focus of lumens), not what the rule
+gets wrong, because both readings share it. Change (both prompts): a nest is
+judged inside, not by its outline; lumen-less nests give IDC only when their
+cells are cohesive inside with few intracytoplasmic lumina; loose cells with
+many are alveolar or solid ILC, the more so with LCIS on the slide. The risk
+is the other way: #34, #36 and #55 (IDC) already drew an ILC second reading.
+Slide 1134 is a tuning sample.
+
 Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.

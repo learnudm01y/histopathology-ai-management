@@ -202,5 +202,7 @@ return [
         1259,   // TCGA-E2-A1L8 (ILC): IDC from the lumen of a duct it called in situ, run #189
         1279,   // TCGA-OL-A66J (ILC): IDC on loose cords with vacuoles, "focal microlumens", run #190
         1242,   // TCGA-D8-A1XO (ILC): IDC from intracytoplasmic lumina with mucin dots, run #192
+        // The type check missed two (#190, #201): smooth-edged nests read as ductal, both readings.
+        1134,   // TCGA-AO-A0J8 (ILC): alveolar/solid nests of clear cells, extensive LCIS, called IDC twice, run #201
     ],
 ];
