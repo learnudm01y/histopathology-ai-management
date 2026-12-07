@@ -95,6 +95,9 @@
     navigatorPosition: 'BOTTOM_RIGHT',
     maxZoomPixelRatio: 2,
     animationTime: 0.4,
+    // Over HTTP/2 the browser no longer caps requests per site, so the cap is
+    // here: a slide read from Drive must not flood the tile service.
+    imageLoaderLimit: 8,
     gestureSettingsMouse: { clickToZoom: false },
   });
 

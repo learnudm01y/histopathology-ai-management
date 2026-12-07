@@ -382,6 +382,9 @@ document.addEventListener('toggle', function (e) {
     @endif
     showNavigator: true, navigatorPosition: 'BOTTOM_RIGHT',
     maxZoomPixelRatio: 2, animationTime: 0.4,
+    // Over HTTP/2 the browser no longer caps requests per site, so the cap is
+    // here: a slide read from Drive must not flood the tile service.
+    imageLoaderLimit: 8,
     gestureSettingsMouse: { clickToZoom: false },
   });
   @if(app()->isLocal()) window.__v2viewer = viewer;   // local debugging and browser tests only
