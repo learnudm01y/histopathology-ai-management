@@ -148,9 +148,10 @@ class V2Diagnosis extends Model
         // the type is not confirmed, so it is scored as tumour found, type open.
         $tc = $this->type_check;
         if (in_array($truth, ['IDC', 'ILC'], true) && in_array($code, ['IDC', 'ILC', 'MIXED'], true)
-            && in_array($tc['status'] ?? null, ['disputed', 'undetermined'], true)) {
+            && in_array(\App\Services\V2DiagnoseRunner::typeOutcome($tc), ['disputed', 'undetermined', 'low_confidence'], true)) {
             [$result, $reason] = ['partial', "tumour found; type not confirmed — {$code} on the first reading, "
-                . ($tc['second'] ?? '?') . ' on the independent second (E-cadherin needed)'];
+                . ($tc['second'] ?? '?') . ' on the independent second'
+                . (($tc['second'] ?? null) === $code ? ' at only ' . ($tc['confidence'] ?? '?') : '') . ' (E-cadherin needed)'];
         }
         // A slide whose own tissue contradicts its recorded diagnosis (the
         // diagnosis is the case's, the slide may come from another block) is

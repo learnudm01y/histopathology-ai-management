@@ -135,6 +135,11 @@ return [
         'crops'          => (int) env('V2_TYPE_CHECK_CROPS', 12),
         'timeout'        => (int) env('V2_TYPE_CHECK_TIMEOUT', 900),
         'max_budget_usd' => (float) env('V2_TYPE_CHECK_MAX_BUDGET_USD', 8),
+        // Agreement counts as confirmation only at this confidence of the second
+        // reading or above. On the 56 confirmed IDC/ILC runs of 2026-12-07 the four
+        // wrong types it confirmed all had 0.55-0.65; at 0.70 none stays confirmed
+        // and 41 of 52 right ones do. Chosen on those runs: to be checked on new ones.
+        'min_confidence' => (float) env('V2_TYPE_CHECK_MIN_CONFIDENCE', 0.70),
     ],
 
     // ── Evaluation (php artisan v2:evaluate) ─────────────────────────────

@@ -40,10 +40,12 @@
       @endif
       @if($tc = $r->type_check)
         {{-- The independent second reading of a breast carcinoma's type. --}}
-        <div class="v2-sub" style="color:{{ ($tc['status'] ?? '') === 'confirmed' ? '#18794e' : '#b4540a' }}">
-          @switch($tc['status'] ?? '')
+        @php $ts = \App\Services\V2DiagnoseRunner::typeOutcome($tc); @endphp
+        <div class="v2-sub" style="color:{{ $ts === 'confirmed' ? '#18794e' : '#b4540a' }}">
+          @switch($ts ?? '')
             @case('confirmed') ✓ type confirmed by a second, independent reading @break
             @case('disputed') ⚠ type not confirmed — second reading: {{ $tc['second'] ?? '?' }} @break
+            @case('low_confidence') ⚠ type not confirmed — second reading agreed, but only at {{ round(($tc['confidence'] ?? 0) * 100) }}% @break
             @case('undetermined') ⚠ type not confirmed — second reading undecided @break
             @default type check not run
           @endswitch

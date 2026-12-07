@@ -1153,8 +1153,8 @@ class V2DiagnoseTest extends TestCase
             return V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
                 'diagnosis_code' => $code, 'diagnosis' => "{$code} — x", 'type_check' => $tc]);
         };
-        $second = fn (string $first, string $type) => ['first' => $first, 'second' => $type, 'crops' => 12,
-            'status' => \App\Services\V2DiagnoseRunner::typeStatus($first, $type)];
+        $second = fn (string $first, string $type, float $conf = 0.8) => ['first' => $first, 'second' => $type, 'crops' => 12,
+            'confidence' => $conf, 'status' => \App\Services\V2DiagnoseRunner::typeStatus($first, $type)];
 
         // Runs #189-#192: ILC answered IDC. A disagreeing second reading turns a
         // confident wrong type into "tumour found, type not confirmed".
@@ -1166,6 +1166,14 @@ class V2DiagnoseTest extends TestCase
         // Agreement confirms, right or wrong: a confirmed wrong type stays wrong.
         $this->assertSame('wrong', $run('IDC', $second('IDC', 'IDC'))->fresh()->verdict()['result']);
         $this->assertSame('correct', $run('ILC', $second('ILC', 'ILC'))->fresh()->verdict()['result']);
+        // Runs #190, #201, #211, #214: both readings agreed on the wrong type, the second at
+        // 0.55-0.65. Agreement below type_check.min_confidence is not a confirmation.
+        $unsure = $run('IDC', $second('IDC', 'IDC', 0.6))->fresh();
+        $this->assertSame('partial', $unsure->verdict()['result']);
+        $this->assertStringContainsString('at only 0.6', $unsure->verdict()['reason']);
+        $this->assertSame('low_confidence', \App\Services\V2DiagnoseRunner::typeOutcome($unsure->type_check));
+        $this->assertStringContainsString('but only at 0.6',
+            \App\Services\V2DiagnoseRunner::typeWarning($unsure->type_check));
         // A check that did not run changes nothing.
         $this->assertSame('wrong', $run('IDC', ['status' => 'not_run', 'first' => 'IDC'])->fresh()->verdict()['result']);
 
@@ -1182,7 +1190,8 @@ class V2DiagnoseTest extends TestCase
         $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
             ->assertSee('type not confirmed — second reading: ILC')
             ->assertSee('type confirmed by a second, independent reading')
-            ->assertSee('1 correct')->assertSee('2 partial')->assertSee('3 wrong');
+            ->assertSee('second reading agreed, but only at 60%')
+            ->assertSee('1 correct')->assertSee('3 partial')->assertSee('3 wrong');
     }
 
     public function test_a_finished_breast_carcinoma_is_type_checked_before_its_slide_is_dropped(): void
@@ -1237,7 +1246,7 @@ class V2DiagnoseTest extends TestCase
         $w = \App\Services\V2DiagnoseRunner::typeWarning(['status' => 'disputed', 'crops' => 12, 'first' => 'IDC',
                                                           'second' => 'ILC', 'confidence' => 0.8]);
         $this->assertStringContainsString('gave ILC (0.8), not IDC', $w);
-        $this->assertNull(\App\Services\V2DiagnoseRunner::typeWarning(['status' => 'confirmed']));
+        $this->assertNull(\App\Services\V2DiagnoseRunner::typeWarning(['status' => 'confirmed', 'confidence' => 0.9]));
     }
 
     public function test_viewer_files_are_built_ahead_of_the_first_view(): void

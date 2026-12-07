@@ -99,16 +99,16 @@ class V2TypeCheck extends Command
             $first = $r->diagnosis_code === $truth;
             $n['first'] += $first ? 1 : 0;
             $n['second'] += ($tc['second'] ?? null) === $truth ? 1 : 0;
-            if ($tc['status'] === 'confirmed') {
+            if (V2DiagnoseRunner::typeOutcome($tc) === 'confirmed') {
                 $n['confirmed']++;
                 $n['confirmed_right'] += $first ? 1 : 0;
             }
             if (! $first) {
                 $n['wrong_first']++;
-                $n['caught'] += $tc['status'] !== 'confirmed' ? 1 : 0;
+                $n['caught'] += V2DiagnoseRunner::typeOutcome($tc) !== 'confirmed' ? 1 : 0;
             }
             $tuning = in_array($r->sample_id, (array) config('v2_diagnose.tuning_samples', []), true);
-            $rows[] = [$r->id, $truth, $r->diagnosis_code, $tc['second'] ?? '-', $tc['confidence'] ?? '-', $tc['status'],
+            $rows[] = [$r->id, $truth, $r->diagnosis_code, $tc['second'] ?? '-', $tc['confidence'] ?? '-', V2DiagnoseRunner::typeOutcome($tc),
                        $tuning ? 'tuning' : 'held-out'];
         }
         $this->table(['run', 'truth', 'first', 'second', 'conf', 'status', 'set'], $rows);

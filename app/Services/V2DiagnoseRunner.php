@@ -1352,10 +1352,29 @@ class V2DiagnoseRunner
         return [$calls, $result, $outside];
     }
 
+    /**
+     * What a type check amounts to. Agreement is a confirmation only when the
+     * second reading was at least type_check.min_confidence sure; below it the
+     * type is not confirmed ("low_confidence"). Worked out when read, so the
+     * threshold can change without checking a run again.
+     */
+    public static function typeOutcome(?array $tc): ?string
+    {
+        $status = $tc['status'] ?? null;
+        if ($status === 'confirmed'
+            && (float) ($tc['confidence'] ?? 0) < (float) config('v2_diagnose.type_check.min_confidence', 0.70)) {
+            return 'low_confidence';
+        }
+        return $status;
+    }
+
     /** The line a run whose type was not confirmed carries among its warnings. */
     public static function typeWarning(array $tc): ?string
     {
-        return match ($tc['status'] ?? null) {
+        $tc += ['crops' => '?', 'first' => '?', 'second' => '?'];
+        return match (self::typeOutcome($tc)) {
+            'low_confidence' => "Type not confirmed: a second, independent reading of {$tc['crops']} 40x crops also gave "
+                . "{$tc['second']}, but only at {$tc['confidence']}. E-cadherin is needed to settle ductal versus lobular.",
             'disputed' => "Type not confirmed: a second, independent reading of {$tc['crops']} 40x crops of the invasive "
                 . "tumour gave {$tc['second']}" . (isset($tc['confidence']) ? " ({$tc['confidence']})" : '')
                 . ", not {$tc['first']}. E-cadherin is needed to settle ductal versus lobular.",

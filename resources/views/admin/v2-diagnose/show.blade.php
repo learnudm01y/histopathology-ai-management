@@ -115,8 +115,9 @@
       </div>
       @if($tc = $run->type_check)
         {{-- A second, independent reading of the type from 40x crops (V2DiagnoseRunner::typeCheck). --}}
-        <div class="v2-vs {{ ($tc['status'] ?? '') === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">
-          @switch($tc['status'] ?? '')
+        @php $ts = \App\Services\V2DiagnoseRunner::typeOutcome($tc); @endphp
+        <div class="v2-vs {{ $ts === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">
+          @switch($ts ?? '')
             @case('confirmed')
               <b>✓ Type confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops of the invasive tumour,
               which was not shown this answer, also gave <b>{{ $tc['second'] }}</b>@isset($tc['confidence']) ({{ round($tc['confidence'] * 100) }}%)@endisset.
@@ -126,6 +127,11 @@
               <b>{{ $tc['second'] }}</b>@isset($tc['confidence']) ({{ round($tc['confidence'] * 100) }}%)@endisset, not {{ $tc['first'] }}.
               E-cadherin is needed to settle ductal versus lobular.
               @break
+            @case('low_confidence')
+              <b>⚠ Type not confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops also gave
+              <b>{{ $tc['second'] }}</b>, but only at {{ round(($tc['confidence'] ?? 0) * 100) }}%: too unsure to confirm.
+              E-cadherin is needed to settle ductal versus lobular.
+              @break
             @case('undetermined')
               <b>⚠ Type not confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops could not decide
               between ductal and lobular. E-cadherin is needed.
@@ -133,7 +139,7 @@
             @default
               Type check not run: {{ $tc['reason'] ?? 'unknown' }}.
           @endswitch
-          @if(! empty($tc['reason']) && in_array($tc['status'] ?? '', ['confirmed', 'disputed', 'undetermined'], true))
+          @if(! empty($tc['reason']) && in_array($ts, ['confirmed', 'disputed', 'undetermined', 'low_confidence'], true))
             <div style="font-size:.85rem;color:#6b6480;margin-top:.2rem">Second reading: {{ $tc['reason'] }}</div>
           @endif
         </div>
@@ -423,7 +429,7 @@ document.addEventListener('toggle', function (e) {
   var NS = 'http://www.w3.org/2000/svg';
   var COLORS = { tumour: '#18c964', in_situ: '#f5a524', lymphovascular_invasion: '#f31260',
                  necrosis: '#9aa0a6', lymphoid: '#3b82f6', normal: '#a78bfa', other: '#e5e7eb' };
-  var data, W, svg, gAll, layers = {}, heatItem = null, scaleNow = 0;
+  var data, W, svg, gAll, layers = {}, scaleNow = 0;
   var hits = { regions: [], mask: [] };
 
   var heat = null;          // byte grids per tile, arrive after the vectors
@@ -609,7 +615,7 @@ document.addEventListener('toggle', function (e) {
     document.getElementById('heatWhich').addEventListener('change', drawHeatSoon);
     document.getElementById('heatFloor').addEventListener('input', drawHeatSoon);
     document.getElementById('heatOpacity').addEventListener('input', function () {
-      if (heatItem) heatItem.setOpacity(this.value / 100);
+      if (heatCv) heatCv.style.opacity = this.value / 100;
     });
 
     ['animation', 'update-viewport', 'resize', 'open'].forEach(function (e) { viewer.addHandler(e, place); });
@@ -621,6 +627,7 @@ document.addEventListener('toggle', function (e) {
     var p = viewer.viewport.pixelFromPoint(new OpenSeadragon.Point(0, 0), true);
     var s = viewer.viewport.getZoom(true) * viewer.viewport.getContainerSize().x / W;
     gAll.setAttribute('transform', 'translate(' + p.x + ',' + p.y + ') scale(' + s + ')');
+    if (heatCv) heatCv.style.transform = 'translate(' + p.x + 'px,' + p.y + 'px) scale(' + s * heatCell + ')';
     gAll.classList.toggle('lowzoom', s < 0.06);
     if (!scaleNow || Math.abs(s - scaleNow) / scaleNow > 0.02) {
       scaleNow = s;
@@ -645,7 +652,15 @@ document.addEventListener('toggle', function (e) {
   }
 
   // ── Heat: every tile's grid placed in one small canvas covering the slide,
-  //    one pixel per cell, and let the browser's smoothing do the rest. ──
+  //    one pixel per cell, laid over the slide like the drawings and scaled
+  //    with it; the browser's smoothing does the rest.
+  //
+  //    Not an image added to the viewer, as it once was: those load through
+  //    the same queue as the slide's own tiles, which a slide read from Drive
+  //    keeps full for seconds at a time (2-15 s a tile), so every slider move
+  //    waited behind them with the heat gone meanwhile, and each move encoded
+  //    the whole layer as a PNG again. Here a move repaints the canvas from
+  //    bytes kept ready, in a few milliseconds, on every frame of a drag. ──
   function jet(v) {
     var stops = [[0, [59, 76, 192]], [0.25, [34, 208, 208]], [0.5, [163, 242, 74]], [0.75, [249, 168, 37]], [1, [192, 57, 43]]];
     for (var i = 1; i < stops.length; i++) {
@@ -657,55 +672,63 @@ document.addEventListener('toggle', function (e) {
     return stops[stops.length - 1][1];
   }
 
-  // A new layer loads asynchronously, so a slider drag fires many draws whose
-  // layers arrive late and out of order. Each draw takes a number; only the
-  // newest one's layer is kept, and it replaces the old one only once it has
-  // loaded, so the heat never blinks off while dragging.
-  var heatGen = 0, heatTimer = null;
+  // Made once, when the grids arrive: per layer one byte per canvas pixel
+  // (0 = no value), and the colour of every byte value as a whole RGBA word.
+  var heatCv = null, heatImg = null, heatWords = null, heatLut = null;
+  var heatCell = 0, heatCells = {}, heatFrame = 0;
+
+  function prepareHeat() {
+    var n = heat.grid;
+    heatCell = data.tiles[0].size_l0 / n;
+    var cols = Math.ceil(data.slide_width / heatCell), rows = Math.ceil(data.slide_height / heatCell);
+    ['model', 'density'].forEach(function (k) {
+      var cells = new Uint8Array(cols * rows);
+      data.tiles.forEach(function (t) {
+        var g = heat[k][t.id]; if (!g) return;
+        var gx = Math.round(t.x / heatCell), gy = Math.round(t.y / heatCell);
+        for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) {
+          var v = g[r * n + c], X = gx + c, Y = gy + r;
+          if (v && X < cols && Y < rows) cells[Y * cols + X] = v;
+        }
+      });
+      heatCells[k] = cells;
+    });
+    // Written as bytes and read back as words through the same byte order
+    // the canvas uses, so the colours come out right on any machine.
+    var rgba = new Uint8ClampedArray(256 * 4);
+    for (var b = 1; b < 256; b++) {
+      var rgb = jet(b / 255);
+      rgba.set([rgb[0], rgb[1], rgb[2], Math.round(120 + 135 * b / 255)], b * 4);
+    }
+    heatLut = new Uint32Array(rgba.buffer);
+    heatCv = document.createElement('canvas');
+    heatCv.width = cols; heatCv.height = rows;
+    heatCv.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none';
+    viewer.canvas.insertBefore(heatCv, svg);              // over the slide, under the drawings
+    heatImg = heatCv.getContext('2d').createImageData(cols, rows);
+    heatWords = new Uint32Array(heatImg.data.buffer);
+    place();
+  }
+
   function drawHeatSoon() {
     document.getElementById('heatFloorPct').textContent = document.getElementById('heatFloor').value + '%';
-    clearTimeout(heatTimer);
-    heatTimer = setTimeout(drawHeat, 60);
+    if (!heatFrame) heatFrame = requestAnimationFrame(drawHeat);   // at most once a frame
   }
 
   function drawHeat() {
-    var gen = ++heatGen;
-    var which = document.getElementById('heatWhich').value;
-    if (which === 'off') {
-      if (heatItem) { viewer.world.removeItem(heatItem); heatItem = null; }
-      return;
-    }
+    heatFrame = 0;
     if (!heat) return;                                    // drawn when it arrives
-    var grids = which === 'model' ? heat.model : heat.density;
-    var floor = document.getElementById('heatFloor').value / 100;
-    var n = heat.grid, cell = data.tiles[0].size_l0 / n;
-    var cols = Math.ceil(data.slide_width / cell), rows = Math.ceil(data.slide_height / cell);
-    var cv = document.createElement('canvas'); cv.width = cols; cv.height = rows;
-    var ctx = cv.getContext('2d'), img = ctx.createImageData(cols, rows);
-    data.tiles.forEach(function (t) {
-      var g = grids[t.id]; if (!g) return;
-      var gx = Math.round(t.x / cell), gy = Math.round(t.y / cell);
-      for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) {
-        var v = g[r * n + c] / 255, X = gx + c, Y = gy + r;
-        if (v <= 0 || v < floor || X >= cols || Y >= rows) continue;
-        var rgb = jet(Math.min(1, v)), o = (Y * cols + X) * 4;
-        img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
-        img.data[o + 3] = Math.round(120 + 135 * Math.min(1, v));
-      }
-    });
-    ctx.putImageData(img, 0, 0);
-    viewer.addTiledImage({
-      tileSource: { type: 'image', url: cv.toDataURL('image/png'), buildPyramid: false },
-      x: 0, y: 0, width: cols * cell / W,
-      opacity: document.getElementById('heatOpacity').value / 100,
-      index: 1,
-      success: function (ev) {
-        if (gen !== heatGen) { viewer.world.removeItem(ev.item); return; }   // a newer draw won
-        if (heatItem) viewer.world.removeItem(heatItem);
-        heatItem = ev.item;
-        heatItem.setOpacity(document.getElementById('heatOpacity').value / 100);
-      },
-    });
+    if (!heatCv) prepareHeat();
+    var which = document.getElementById('heatWhich').value;
+    heatCv.style.display = which === 'off' ? 'none' : '';
+    heatCv.style.opacity = document.getElementById('heatOpacity').value / 100;
+    if (which === 'off') return;
+    // A value b (0-255) is hidden while b/255 is below the floor.
+    var pct = +document.getElementById('heatFloor').value, lut = heatLut.slice();
+    for (var b = 0; b < 256 && b * 100 < 255 * pct; b++) lut[b] = 0;
+    var cells = heatCells[which];
+    for (var i = 0; i < cells.length; i++) heatWords[i] = lut[cells[i]];
+    heatCv.getContext('2d').putImageData(heatImg, 0, 0);
   }
 
   // ── Hover and click ──
@@ -784,8 +807,7 @@ document.addEventListener('toggle', function (e) {
 
   function slidePoint(clientX, clientY) {
     // Viewport units are slide widths, so one multiplication gives level-0
-    // pixels, with no per-image conversion (ambiguous once the heat layer is
-    // a second image in the world).
+    // pixels, with no per-image conversion.
     var vp = viewer.viewport.windowToViewportCoordinates(
       new OpenSeadragon.Point(clientX + window.pageXOffset, clientY + window.pageYOffset));
     return [vp.x * W, vp.y * W];

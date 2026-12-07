@@ -428,6 +428,19 @@ both prompts (5bdc4b754c):
   towards ILC it took high-grade IDC with it. What stays: #190 and #201 are
   alveolar/solid ILC that H&E alone, read this way, calls ductal.
 
+**Four wrong types confirmed by both readings (#190, #201, #211, #214),**
+three ILC called IDC and one IDC called ILC. A third, truly different reader
+was looked for: the trained IDC/ILC model (experiments/idc-vs-ilc) refused
+#211 as unfamiliar, has no reading of the other three (training sites,
+likely training patients), falls to AUC 0.83 on unseen laboratories, and
+needs a GPU for its features. Not usable here. What did separate them: the
+second reading's confidence. All four were confirmed at 0.55–0.65; of 52
+right confirmed types, 41 were at 0.70 or above. So agreement now confirms
+only at 0.70 (`type_check.min_confidence`, applied when read, so no run is
+checked again): the four become "type not confirmed", eleven right types
+lose their confirmation. The threshold was chosen on these runs; it must be
+checked on new ones before it is trusted.
+
 Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.
