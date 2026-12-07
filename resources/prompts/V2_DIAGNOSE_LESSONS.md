@@ -413,6 +413,21 @@ many are alveolar or solid ILC, the more so with LCIS on the slide. The risk
 is the other way: #34, #36 and #55 (IDC) already drew an ILC second reading.
 Slide 1134 is a tuning sample.
 
+**Withdrawn the same day — it made things worse.** With the nest rule in
+both prompts (5bdc4b754c):
+- The check, redone on the 56 runs: every wrong first reading caught (6 of
+  6) and every confirmed answer right (38 of 38) — but 12 right IDC answers
+  drew an ILC second reading (#15, #16, #19, #33, #34, #36, #55, #133, #194,
+  #196, #197, #199), so only 68% were confirmed.
+- New unseen slides (#207–#211): two IDC answered ILC and **confirmed** by the
+  check (#207, #209) — the worst outcome, a wrong type marked confirmed, because
+  both readings shared the new bias. Seven more (#212–#218) failed for disk
+  space: the check's slide copies and the batch ran at once on 1.4 GB free.
+- Both prompts are back to 44ddc1684a / the first check prompt. "Loose cells
+  inside a nest" is not a feature the model reads reliably at 20-40x; pushed
+  towards ILC it took high-grade IDC with it. What stays: #190 and #201 are
+  alveolar/solid ILC that H&E alone, read this way, calls ductal.
+
 Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.
