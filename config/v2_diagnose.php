@@ -122,6 +122,21 @@ return [
     'queue_connection' => env('V2_QUEUE_CONNECTION', 'database_long'),
     'queue'            => env('V2_QUEUE', 'v2'),
 
+    // ── Type check: a second, independent reading of ductal versus lobular ─
+    // After a breast carcinoma is read as IDC, ILC or MIXED, a fresh session
+    // that sees only 40x crops of the invasive tumour (resources/prompts/
+    // v2_type_check.md), and not the first answer, gives the type again. The
+    // type counts as confirmed only when both agree; otherwise the run says the
+    // type is not confirmed and needs E-cadherin. Of the six ILC slides answered
+    // IDC by 2026-12-07, every one was answered from images read early in a long
+    // session, or from a duct's lumen (V2_DIAGNOSE_LESSONS.md).
+    'type_check' => [
+        'enabled'        => (bool) env('V2_TYPE_CHECK', true),
+        'crops'          => (int) env('V2_TYPE_CHECK_CROPS', 12),
+        'timeout'        => (int) env('V2_TYPE_CHECK_TIMEOUT', 900),
+        'max_budget_usd' => (float) env('V2_TYPE_CHECK_MAX_BUDGET_USD', 8),
+    ],
+
     // ── Evaluation (php artisan v2:evaluate) ─────────────────────────────
     // Slides whose tissue contradicts their recorded diagnosis, with the
     // evidence. Their runs show as "under review", counted neither right nor

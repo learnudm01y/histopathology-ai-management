@@ -163,6 +163,20 @@ class RunV2Diagnosis implements ShouldQueue
                       . implode(' | ', array_slice($final['errors'] ?? ['unknown'], 0, 8)));
             }
 
+            // A breast carcinoma's type is read a second time, independently,
+            // while the slide is still here; it counts only if both agree.
+            $typeCheck = null;
+            if ($runner->needsTypeCheck($final['diagnosis_code'] ?? null)) {
+                $run->stage('finalising', 'Checking the tumour type with a second, independent reading of 40x crops.');
+                $runner->mark($run, 'finalising', 'Checking the tumour type with a second, independent reading');
+                try {
+                    $typeCheck = $runner->typeCheck($run, (string) $final['diagnosis_code']);
+                } catch (\Throwable $e) {
+                    $typeCheck = ['status' => 'not_run', 'first' => strtoupper((string) $final['diagnosis_code']),
+                                  'reason' => mb_substr($e->getMessage(), 0, 300), 'at' => now()->toDateTimeString()];
+                }
+            }
+
             $runner->cleanup($run);
             $run->update([
                 'summary'       => $final['summary'] ?? null,
@@ -171,7 +185,9 @@ class RunV2Diagnosis implements ShouldQueue
                 'confidence'    => $final['confidence'] ?? null,
                 'regions_count' => $final['regions'] ?? 0,
                 'sam_refined'   => (bool) ($final['sam_refined'] ?? false),
-                'warnings'      => $final['warnings'] ?? [],
+                'warnings'      => array_values(array_filter([...($final['warnings'] ?? []),
+                    $typeCheck ? V2DiagnoseRunner::typeWarning($typeCheck) : null])),
+                'type_check'    => $typeCheck,
                 'finished_at'   => now(),
             ]);
             // What the run page draws from, built now so its first view does not wait for it.

@@ -113,6 +113,31 @@
           No recorded diagnosis for this slide in the archive, so the answer cannot be checked against one.
         @endif
       </div>
+      @if($tc = $run->type_check)
+        {{-- A second, independent reading of the type from 40x crops (V2DiagnoseRunner::typeCheck). --}}
+        <div class="v2-vs {{ ($tc['status'] ?? '') === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">
+          @switch($tc['status'] ?? '')
+            @case('confirmed')
+              <b>✓ Type confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops of the invasive tumour,
+              which was not shown this answer, also gave <b>{{ $tc['second'] }}</b>@isset($tc['confidence']) ({{ round($tc['confidence'] * 100) }}%)@endisset.
+              @break
+            @case('disputed')
+              <b>⚠ Type not confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops gave
+              <b>{{ $tc['second'] }}</b>@isset($tc['confidence']) ({{ round($tc['confidence'] * 100) }}%)@endisset, not {{ $tc['first'] }}.
+              E-cadherin is needed to settle ductal versus lobular.
+              @break
+            @case('undetermined')
+              <b>⚠ Type not confirmed</b> — a second, independent reading of {{ $tc['crops'] }} 40× crops could not decide
+              between ductal and lobular. E-cadherin is needed.
+              @break
+            @default
+              Type check not run: {{ $tc['reason'] ?? 'unknown' }}.
+          @endswitch
+          @if(! empty($tc['reason']) && in_array($tc['status'] ?? '', ['confirmed', 'disputed', 'undetermined'], true))
+            <div style="font-size:.85rem;color:#6b6480;margin-top:.2rem">Second reading: {{ $tc['reason'] }}</div>
+          @endif
+        </div>
+      @endif
       <div class="v2-summary">{{ $run->summary }}</div>
       @if($written)
         {{-- Field by field against the pathologist's written report (V2WrittenCheck). --}}

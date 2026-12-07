@@ -18,6 +18,10 @@ here, so that nothing numeric depends on a language model doing arithmetic:
     contours RUN P007 [--level 0.55]
                               density iso-contours of one tile in view px — for the model
     export   RUN              rebuild view.json/heat.json and the display check from final.json
+    typecrops RUN [N] [--slide S]
+                              N 40x crops spread over the invasive tumour the first reading drew,
+                              for the independent type check -> RUN/typecheck/ (never for the model's
+                              own session)
     validate RUN              check RUN/result.json against the contract; exit 1 on errors
     finalize RUN [--sam-ckpt ...]
                               validate, (optionally) refine with SAM, convert to level-0
@@ -793,6 +797,106 @@ def cmd_survey(a) -> None:
     out({"ok": True, "crops": crops,
          "note": f"{len(crops)} full-resolution crops spread over the densest parts of the whole slide, "
                  "chosen by the tool; Read every one of them"})
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# typecrops — the crops a second, independent reading of the tumour type sees
+# ═════════════════════════════════════════════════════════════════════════════
+
+TYPE_CROP_PX = 1000
+TYPE_CROP_MPP = 0.25          # a 40x objective: cell borders, intracytoplasmic lumina, mucin dots
+TYPE_SKIP_LABELS = {"in_situ", "normal", "lymphoid", "necrosis"}
+
+
+def type_points(final: dict, density: dict, n: int) -> list:
+    """n places spread over the whole invasive tumour as the first reading drew it.
+
+    Only tiles it scored as tumour (>= 0.5), and none inside a region it
+    labelled in situ, normal, lymphoid or necrosis: a duct's lumen is not
+    evidence of the invasive type (run #189). The places are spread by k-means
+    over slide position and each is a cell at the region's median density or
+    above, not its densest: a lobular tumour's single files are sparse, and
+    picking the densest cells alone would show its most solid parts.
+    Returns [(tile id, x_l0, y_l0)]."""
+    tiles = {t["id"]: t for t in final.get("tiles", []) if (t.get("tumour_score") or 0) >= 0.5}
+    skip = [g["box"] for g in final.get("regions") or [] if g.get("label") in TYPE_SKIP_LABELS and g.get("box")]
+    cells = []
+    for pid, t in tiles.items():
+        g = density.get(pid)
+        step = t["size_l0"] / GRID
+        coords = ([(r, c, float(g[r][c])) for r in range(GRID) for c in range(GRID) if g[r][c] >= 0.2] if g
+                  else [(GRID // 2, GRID // 2, 0.5)])
+        for r, c, v in coords:
+            x, y = t["x"] + (c + 0.5) * step, t["y"] + (r + 0.5) * step
+            if any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in skip):
+                continue
+            cells.append((pid, x, y, v))
+    if not cells:
+        return []
+    xy = np.array([[c[1], c[2]] for c in cells], np.float64)
+    val = np.array([c[3] for c in cells])
+    k = min(n, len(cells))
+    seeds = [int(np.argmax(val))]
+    dist = np.hypot(*(xy - xy[seeds[0]]).T)
+    while len(seeds) < k:
+        seeds.append(int(np.argmax(dist)))
+        dist = np.minimum(dist, np.hypot(*(xy - xy[seeds[-1]]).T))
+    centres = xy[seeds].copy()
+    for _ in range(25):
+        lab = np.argmin(((xy[:, None, :] - centres[None]) ** 2).sum(-1), axis=1)
+        for j in range(k):
+            if (lab == j).any():
+                centres[j] = xy[lab == j].mean(0)
+    picks = []
+    for j in range(k):
+        idx = np.nonzero(lab == j)[0]
+        if not idx.size:
+            continue
+        keep = idx[val[idx] >= np.median(val[idx])]
+        i = keep[np.argmin(np.hypot(*(xy[keep] - centres[j]).T))]
+        picks.append((cells[i][0], cells[i][1], cells[i][2]))
+    return picks
+
+
+def type_crop(slide, base_mpp: float, x: float, y: float, out_path: str) -> None:
+    """A TYPE_CROP_PX square centred on level-0 (x, y), at TYPE_CROP_MPP or the slide's own resolution if coarser."""
+    per = max(1.0, TYPE_CROP_MPP / base_mpp) if base_mpp else 1.0     # level-0 px per output px
+    size = TYPE_CROP_PX * per
+    lvl = slide.get_best_level_for_downsample(per)
+    ds = slide.level_downsamples[lvl]
+    n = int(math.ceil(size / ds))
+    region = slide.read_region((int(round(x - size / 2)), int(round(y - size / 2))), lvl, (n, n))
+    img = Image.new("RGB", region.size, (255, 255, 255))
+    img.paste(region, mask=region.split()[3])
+    img.resize((TYPE_CROP_PX, TYPE_CROP_PX), Image.LANCZOS).save(out_path, quality=90)
+
+
+def cmd_typecrops(a) -> None:
+    """Crops of the invasive tumour for the type check -> RUN/typecheck/crop_NN.jpg (never shown to the first reading)."""
+    import openslide
+    final = load(os.path.join(a.run, "final.json"))
+    dpath = os.path.join(a.run, "density.json")
+    density = load(dpath)["tiles"] if os.path.isfile(dpath) else {}
+    tiling = load(os.path.join(a.run, "tiling.json")) if os.path.isfile(os.path.join(a.run, "tiling.json")) else {}
+    path = a.slide or tiling.get("slide_file")
+    if not path or not os.path.isfile(path):
+        out({"error": "the slide is not available to cut the type-check crops from"}, 1)
+    points = type_points(final, density, max(1, min(24, a.n)))
+    if not points:
+        out({"error": "the first reading marked no invasive tumour to check"}, 1)
+    slide = openslide.OpenSlide(path)
+    base = float(tiling.get("base_mpp") or slide.properties.get("openslide.mpp-x") or 0.25)
+    folder = os.path.join(a.run, "typecheck")
+    os.makedirs(folder, exist_ok=True)
+    for f in os.listdir(folder):
+        if f.startswith("crop_") and f.endswith(".jpg"):
+            os.remove(os.path.join(folder, f))
+    crops = []
+    for i, (pid, x, y) in enumerate(points, 1):
+        name = f"crop_{i:02d}.jpg"
+        type_crop(slide, base, x, y, os.path.join(folder, name))
+        crops.append({"image": name, "tile": pid, "x_l0": round(x), "y_l0": round(y)})
+    out({"ok": True, "crops": crops, "mpp": max(TYPE_CROP_MPP, base), "px": TYPE_CROP_PX})
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1617,6 +1721,8 @@ def main() -> None:
     p = sub.add_parser("survey"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=12)
     p = sub.add_parser("validate"); p.add_argument("run")
     p = sub.add_parser("export"); p.add_argument("run")
+    p = sub.add_parser("typecrops"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=12)
+    p.add_argument("--slide", default="", help="the slide to cut from, when the run's own copy is gone")
     p = sub.add_parser("finalize"); p.add_argument("run")
     p.add_argument("--sam-ckpt", default=""); p.add_argument("--sam-model", default="vit_b")
     p.add_argument("--sam-device", default="cpu")
@@ -1632,7 +1738,7 @@ def main() -> None:
             out({"error": "the run folder must be '.'"}, 1)
     try:
         {"estimate-mpp": cmd_estimate_mpp, "tile": cmd_tile, "prepare": cmd_prepare, "density": cmd_density, "show": cmd_show, "contours": cmd_contours, "zoom": cmd_zoom, "survey": cmd_survey,
-         "validate": cmd_validate, "export": cmd_export, "finalize": cmd_finalize}[a.cmd](a)
+         "validate": cmd_validate, "export": cmd_export, "typecrops": cmd_typecrops, "finalize": cmd_finalize}[a.cmd](a)
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001

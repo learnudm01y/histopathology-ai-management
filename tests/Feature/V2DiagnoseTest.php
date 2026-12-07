@@ -66,7 +66,8 @@ class V2DiagnoseTest extends TestCase
         });
         foreach (['2026_09_27_000001_create_v2_diagnoses_table', '2026_09_27_000002_add_usage_to_v2_diagnoses_table',
                   '2026_09_28_000001_add_diagnosis_code_to_v2_diagnoses_table',
-                  '2026_12_07_000001_add_origin_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_07_000001_add_origin_to_v2_diagnoses_table',
+                  '2026_12_07_000002_add_type_check_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
 
@@ -1141,6 +1142,100 @@ class V2DiagnoseTest extends TestCase
         $this->assertStringContainsString('disabled Claude subscription access', $run->error);
         $this->assertStringContainsString('not recorded as an answer', $run->error);
         $this->assertStringContainsString('stopped before it was finished', $prompts[1]);
+    }
+
+    public function test_a_type_stands_only_when_the_independent_second_reading_agrees(): void
+    {
+        $tumour = \Illuminate\Support\Facades\DB::table('categories')->insertGetId(['label_en' => 'tumor']);
+        $ilc = \Illuminate\Support\Facades\DB::table('disease_subtypes')->insertGetId(['category_id' => $tumour, 'name' => 'ILC']);
+        $run = function (string $code, ?array $tc) use ($tumour, $ilc) {
+            $s = Sample::forceCreate(['entity_submitter_id' => 'S', 'category_id' => $tumour, 'disease_subtype_id' => $ilc]);
+            return V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
+                'diagnosis_code' => $code, 'diagnosis' => "{$code} — x", 'type_check' => $tc]);
+        };
+        $second = fn (string $first, string $type) => ['first' => $first, 'second' => $type, 'crops' => 12,
+            'status' => \App\Services\V2DiagnoseRunner::typeStatus($first, $type)];
+
+        // Runs #189-#192: ILC answered IDC. A disagreeing second reading turns a
+        // confident wrong type into "tumour found, type not confirmed".
+        $this->assertSame('wrong', $run('IDC', null)->fresh()->verdict()['result']);
+        $disputed = $run('IDC', $second('IDC', 'ILC'))->fresh();
+        $this->assertSame('partial', $disputed->verdict()['result']);
+        $this->assertStringContainsString('type not confirmed', $disputed->verdict()['reason']);
+        $this->assertSame('partial', $run('IDC', $second('IDC', 'UNDETERMINED'))->fresh()->verdict()['result']);
+        // Agreement confirms, right or wrong: a confirmed wrong type stays wrong.
+        $this->assertSame('wrong', $run('IDC', $second('IDC', 'IDC'))->fresh()->verdict()['result']);
+        $this->assertSame('correct', $run('ILC', $second('ILC', 'ILC'))->fresh()->verdict()['result']);
+        // A check that did not run changes nothing.
+        $this->assertSame('wrong', $run('IDC', ['status' => 'not_run', 'first' => 'IDC'])->fresh()->verdict()['result']);
+
+        // Only breast carcinoma types are checked.
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $this->assertTrue($runner->needsTypeCheck('ilc'));
+        $this->assertFalse($runner->needsTypeCheck('LUAD'));
+        $this->assertFalse($runner->needsTypeCheck(null));
+        config(['v2_diagnose.type_check.enabled' => false]);
+        $this->assertFalse($runner->needsTypeCheck('IDC'));
+
+        // The list says so beside the answer.
+        $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
+            ->assertSee('type not confirmed — second reading: ILC')
+            ->assertSee('type confirmed by a second, independent reading');
+    }
+
+    public function test_a_finished_breast_carcinoma_is_type_checked_before_its_slide_is_dropped(): void
+    {
+        Queue::fake();
+        $sample = $this->sample();
+        $this->preparedSlide((string) $sample->id);
+        $run = V2Diagnosis::create(['sample_id' => $sample->id, 'organ' => 'Breast', 'status' => 'queued']);
+        $order = [];
+        $runner = $this->partialMock(\App\Services\V2DiagnoseRunner::class, function ($m) use (&$order) {
+            $m->shouldReceive('claude')->once()->andReturn(['result' => 'DONE', 'session_id' => 's1']);
+            $m->shouldReceive('finalize')->once()->andReturn(['ok' => true, 'diagnosis_code' => 'IDC',
+                'diagnosis' => 'IDC — x', 'summary' => "IDC — x\n2\n3\n4\n5", 'confidence' => 0.85, 'regions' => 3, 'warnings' => []]);
+            $m->shouldReceive('typeCheck')->once()->andReturnUsing(function () use (&$order) {
+                $order[] = 'check';
+                return ['status' => 'disputed', 'first' => 'IDC', 'second' => 'ILC', 'confidence' => 0.8, 'crops' => 12];
+            });
+            $m->shouldReceive('cleanup')->once()->andReturnUsing(function () use (&$order) { $order[] = 'cleanup'; });
+        });
+        (new RunV2Diagnosis($run->id))->handle($runner);
+
+        $run->refresh();
+        $this->assertSame('completed', $run->status);
+        $this->assertSame(['check', 'cleanup'], $order);            // the crops need the slide copy
+        $this->assertSame('disputed', $run->type_check['status']);
+        $this->assertStringStartsWith('Type not confirmed', collect($run->warnings)->last());
+    }
+
+    public function test_the_second_reading_may_read_only_its_own_crops(): void
+    {
+        $folder = storage_path('framework/testing/v2_runs/tc');
+        File::ensureDirectoryExists($folder);
+        file_put_contents("{$folder}/crop_01.jpg", 'x');
+        $line = fn (string $tool, array $input) => json_encode(['type' => 'assistant', 'message' => ['content' => [
+            ['type' => 'tool_use', 'name' => $tool, 'input' => $input]]]]);
+        $result = json_encode(['type' => 'result', 'result' => '{"type": "ILC", "confidence": 0.8}']);
+
+        [$calls, $res, $outside] = \App\Services\V2DiagnoseRunner::readTypeCheckStream(implode("\n", [
+            $line('Read', ['file_path' => "{$folder}/crop_01.jpg"]), $line('Read', ['file_path' => 'crop_01.jpg']), $result]), $folder);
+        $this->assertFalse($outside);
+        $this->assertCount(2, $calls);
+        $this->assertSame('{"type": "ILC", "confidence": 0.8}', $res['result']);
+
+        // Another run's answer, a path that climbs out, or any other tool: the check is void.
+        foreach ([$line('Read', ['file_path' => "{$folder}/../final.json"]), $line('Read', ['file_path' => '/etc/passwd']),
+                  $line('Bash', ['command' => 'ls'])] as $bad) {
+            [, , $outside] = \App\Services\V2DiagnoseRunner::readTypeCheckStream($bad . "\n" . $result, $folder);
+            $this->assertTrue($outside, $bad);
+        }
+
+        // The warning a disputed run carries.
+        $w = \App\Services\V2DiagnoseRunner::typeWarning(['status' => 'disputed', 'crops' => 12, 'first' => 'IDC',
+                                                          'second' => 'ILC', 'confidence' => 0.8]);
+        $this->assertStringContainsString('gave ILC (0.8), not IDC', $w);
+        $this->assertNull(\App\Services\V2DiagnoseRunner::typeWarning(['status' => 'confirmed']));
     }
 
     public function test_viewer_files_are_built_ahead_of_the_first_view(): void

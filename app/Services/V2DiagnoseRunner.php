@@ -64,7 +64,7 @@ class V2DiagnoseRunner
         $run->update(array_fill_keys(['stage_message', 'slide_width', 'slide_height', 'base_mpp', 'patch_size',
             'target_mpp', 'scale_l0', 'patches', 'run_dir', 'claude_model', 'claude_session_id', 'prompt',
             'raw_output', 'cost_usd', 'duration_ms', 'num_turns', 'usage', 'summary', 'diagnosis_code',
-            'diagnosis', 'confidence', 'regions_count', 'warnings', 'error', 'started_at', 'finished_at'], null)
+            'diagnosis', 'confidence', 'regions_count', 'warnings', 'type_check', 'error', 'started_at', 'finished_at'], null)
             + ['sam_refined' => false]);
         $run->stage('queued', "Re-run in place. Previous attempt: {$previous}"
             . ($kept ? "; its folder is kept as {$kept}." : '.'));
@@ -1212,6 +1212,159 @@ class V2DiagnoseRunner
      * view_meta.json is written last, so its date stands for all three.
      * Returns true when the files were (re)built.
      */
+    /** The answers whose type the second reading checks: the breast carcinomas where ductal and lobular are confused. */
+    public const TYPE_CHECKED = ['IDC', 'ILC', 'MIXED'];
+
+    public function needsTypeCheck(?string $code): bool
+    {
+        return (bool) config('v2_diagnose.type_check.enabled', true)
+            && in_array(strtoupper((string) $code), self::TYPE_CHECKED, true);
+    }
+
+    /** Confirmed only when the two readings give the same type. */
+    public static function typeStatus(string $first, string $second): string
+    {
+        $second = strtoupper($second);
+        return match (true) {
+            $second === 'UNDETERMINED' => 'undetermined',
+            $second === strtoupper($first) => 'confirmed',
+            default => 'disputed',
+        };
+    }
+
+    /**
+     * A second, independent reading of the tumour type. A fresh session — no
+     * resume, no project memory — that sees only 40x crops of the invasive
+     * tumour (cut by the tool across the tumour the first reading drew, away
+     * from what it called in situ or normal), and not the first answer, gives
+     * IDC, ILC, MIXED or UNDETERMINED. Its tools are Read on its own folder
+     * only; every call is recorded, and a read outside the folder voids it.
+     * $slide: the slide to cut from when the run's own copy is gone.
+     * Returns the record kept as the run's type_check.
+     */
+    public function typeCheck(V2Diagnosis $run, string $firstCode, ?string $slide = null): array
+    {
+        $cfg = config('v2_diagnose.type_check');
+        $cc = config('v2_diagnose.claude');
+        $dir = $this->runDir($run);
+        $started = microtime(true);
+        $args = [base_path('scripts/v2_tools.py'), 'typecrops', $dir, (string) $cfg['crops']];
+        if ($slide) {
+            array_push($args, '--slide', $slide);
+        }
+        $cut = $this->python($args, 900);
+        $n = count($cut['crops'] ?? []);
+        $folder = "{$dir}/typecheck";
+        $tpl = (string) file_get_contents(resource_path('prompts/v2_type_check.md'));
+        $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
+            '{{MPP}}' => (string) $cut['mpp'], '{{UM}}' => (string) round($cut['px'] * $cut['mpp'])]);
+
+        // Always the configured model: the check is the platform's, whatever model a comparison run used.
+        $model = $cc['model'];
+        $cmd = [$cc['binary'], '-p', '--output-format', 'stream-json', '--verbose', '--model', $model];
+        if (! empty($cc['fast_mode'])) {
+            array_push($cmd, '--settings', '{"fastMode":true}');
+        }
+        array_push($cmd, '--max-budget-usd', (string) $cfg['max_budget_usd'], '--restricted', '--strict-mcp-config',
+            '--permission-mode', 'dontAsk', '--tools', 'Read', '--allowedTools', 'Read(./**)',
+            '--disallowedTools', 'WebFetch', 'WebSearch');
+        $env = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' => '1', 'V2_SANDBOX' => '1'];
+        if (! empty($cc['home'])) {
+            $env['HOME'] = $cc['home'];
+        }
+        $process = new Process($cmd, $folder, $env, $prompt, (float) $cfg['timeout']);
+        $process->run();
+
+        [$calls, $result, $outside] = self::readTypeCheckStream((string) $process->getOutput(), $folder);
+        file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
+            fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
+        file_put_contents("{$folder}/claude_call.json", json_encode([
+            'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
+            'seconds' => round(microtime(true) - $started), 'result' => $result,
+            'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
+        ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
+
+        $record = ['first' => strtoupper($firstCode), 'crops' => $n, 'mpp' => $cut['mpp'], 'model' => $model,
+                   'prompt_version' => substr(sha1($tpl), 0, 10), 'at' => now()->toDateTimeString(),
+                   'seconds' => (int) round(microtime(true) - $started),
+                   'cost_usd' => round((float) ($result['total_cost_usd'] ?? 0), 4)];
+        if ($outside) {
+            return $record + ['status' => 'void', 'reason' => 'the second reading reached outside its folder; its answer is not used'];
+        }
+        if (! $result || ! empty($result['is_error'])) {
+            return $record + ['status' => 'not_run', 'reason' => mb_substr((string) ($result['result'] ?? 'no result')
+                . ' (exit ' . $process->getExitCode() . ')', 0, 300)];
+        }
+        $answer = preg_match('/\{.*\}/s', (string) ($result['result'] ?? ''), $m) ? json_decode($m[0], true) : null;
+        $type = strtoupper((string) ($answer['type'] ?? ''));
+        if (! in_array($type, ['IDC', 'ILC', 'MIXED', 'UNDETERMINED'], true)) {
+            return $record + ['status' => 'not_run', 'reason' => 'the second reading gave no usable type: '
+                . mb_substr((string) ($result['result'] ?? ''), 0, 200)];
+        }
+        return $record + [
+            'status' => self::typeStatus($firstCode, $type), 'second' => $type,
+            'confidence' => is_numeric($answer['confidence'] ?? null) ? (float) $answer['confidence'] : null,
+            'lumen_crops' => array_values((array) ($answer['lumen_crops'] ?? [])),
+            'lobular_crops' => array_values((array) ($answer['lobular_crops'] ?? [])),
+            'tumour_crops' => is_numeric($answer['tumour_crops'] ?? null) ? (int) $answer['tumour_crops'] : null,
+            'reason' => mb_substr((string) ($answer['reason'] ?? ''), 0, 400),
+        ];
+    }
+
+    /**
+     * The type check's stream: every tool call (and whether it stayed inside
+     * the folder), and the result line. Any call that is not a Read of a file
+     * inside the folder counts as outside, which voids the check.
+     * Returns [calls, result line or null, outside].
+     */
+    public static function readTypeCheckStream(string $output, string $folder): array
+    {
+        $calls = [];
+        $result = null;
+        $root = realpath($folder);
+        $outside = false;
+        foreach (preg_split('/\r?\n/', $output) as $line) {
+            $e = json_decode($line, true);
+            if (! is_array($e)) {
+                continue;
+            }
+            if (($e['type'] ?? null) === 'result') {
+                $result = $e;
+            }
+            foreach ((array) ($e['message']['content'] ?? []) as $c) {
+                if (($c['type'] ?? null) !== 'tool_use') {
+                    continue;
+                }
+                $path = (string) ($c['input']['file_path'] ?? $c['input']['path'] ?? '');
+                if ($path !== '' && ! preg_match('#^(/|[A-Za-z]:[\\\\/])#', $path)) {
+                    $path = "{$folder}/{$path}";
+                }
+                // A path that climbs ("..") is outside whether or not its target exists:
+                // realpath() of a missing file fails and would leave the climb unresolved.
+                $climbs = (bool) preg_match('#(^|[\\\\/])\.\.([\\\\/]|$)#', $path);
+                $real = $path !== '' ? (realpath($path) ?: $path) : '';
+                $inside = ($c['name'] ?? '') === 'Read' && $root && ! $climbs
+                    && str_starts_with(str_replace('\\', '/', $real), str_replace('\\', '/', $root) . '/');
+                $outside = $outside || ! $inside;
+                $calls[] = ['tool' => $c['name'] ?? null, 'input' => $c['input'] ?? null, 'inside' => $inside];
+            }
+        }
+        return [$calls, $result, $outside];
+    }
+
+    /** The line a run whose type was not confirmed carries among its warnings. */
+    public static function typeWarning(array $tc): ?string
+    {
+        return match ($tc['status'] ?? null) {
+            'disputed' => "Type not confirmed: a second, independent reading of {$tc['crops']} 40x crops of the invasive "
+                . "tumour gave {$tc['second']}" . (isset($tc['confidence']) ? " ({$tc['confidence']})" : '')
+                . ", not {$tc['first']}. E-cadherin is needed to settle ductal versus lobular.",
+            'undetermined' => "Type not confirmed: a second, independent reading of {$tc['crops']} 40x crops could not "
+                . "decide between ductal and lobular. E-cadherin is needed.",
+            default => null,
+        };
+    }
+
     public function ensureViewerFiles(V2Diagnosis $run): bool
     {
         $dir = $this->runDir($run);

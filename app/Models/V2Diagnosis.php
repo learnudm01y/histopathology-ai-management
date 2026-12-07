@@ -23,7 +23,7 @@ class V2Diagnosis extends Model
         'scale_l0', 'patches', 'run_dir',
         'claude_model', 'claude_session_id', 'prompt', 'raw_output', 'cost_usd',
         'duration_ms', 'num_turns', 'usage',
-        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'error',
+        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'error',
         'started_at', 'finished_at',
     ];
 
@@ -31,6 +31,7 @@ class V2Diagnosis extends Model
         'events'      => 'array',
         'usage'       => 'array',
         'warnings'    => 'array',
+        'type_check'  => 'array',
         'sam_refined' => 'boolean',
         'base_mpp'    => 'float',
         'target_mpp'  => 'float',
@@ -142,6 +143,15 @@ class V2Diagnosis extends Model
                 default => ['wrong', "tumour found, but typed as {$code}"],
             },
         };
+        // A breast carcinoma's type stands only when the independent second
+        // reading agrees (type_check). When it does not, the run itself says
+        // the type is not confirmed, so it is scored as tumour found, type open.
+        $tc = $this->type_check;
+        if (in_array($truth, ['IDC', 'ILC'], true) && in_array($code, ['IDC', 'ILC', 'MIXED'], true)
+            && in_array($tc['status'] ?? null, ['disputed', 'undetermined'], true)) {
+            [$result, $reason] = ['partial', "tumour found; type not confirmed — {$code} on the first reading, "
+                . ($tc['second'] ?? '?') . ' on the independent second (E-cadherin needed)'];
+        }
         // A slide whose own tissue contradicts its recorded diagnosis (the
         // diagnosis is the case's, the slide may come from another block) is
         // under review: neither right nor wrong until a pathologist decides.

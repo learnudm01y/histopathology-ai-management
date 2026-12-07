@@ -38,6 +38,17 @@
           <span>{{ $conf }}%</span><span class="v2-sub">· {{ $r->regions_count }} regions</span>
         </div>
       @endif
+      @if($tc = $r->type_check)
+        {{-- The independent second reading of a breast carcinoma's type. --}}
+        <div class="v2-sub" style="color:{{ ($tc['status'] ?? '') === 'confirmed' ? '#18794e' : '#b4540a' }}">
+          @switch($tc['status'] ?? '')
+            @case('confirmed') ✓ type confirmed by a second, independent reading @break
+            @case('disputed') ⚠ type not confirmed — second reading: {{ $tc['second'] ?? '?' }} @break
+            @case('undetermined') ⚠ type not confirmed — second reading undecided @break
+            @default type check not run
+          @endswitch
+        </div>
+      @endif
     @elseif($state === 'run')
       {{-- Drawn by V2Flow.compact from this state, then kept live by the list. --}}
       <div data-wf='@json($live)'><span class="v2-missing">Running…</span></div>
