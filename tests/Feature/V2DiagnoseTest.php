@@ -1142,6 +1142,38 @@ class V2DiagnoseTest extends TestCase
         $this->assertStringContainsString('stopped before it was finished', $prompts[1]);
     }
 
+    public function test_viewer_files_are_built_ahead_of_the_first_view(): void
+    {
+        // Run #174's page waited 5 s on its first view while these were built.
+        $run = V2Diagnosis::create(['organ' => 'Breast', 'status' => 'completed']);
+        $dir = app(\App\Services\V2DiagnoseRunner::class)->runDir($run);
+        $run->update(['run_dir' => $dir]);
+        File::ensureDirectoryExists($dir);
+        file_put_contents("{$dir}/final.json", '{}');
+        touch("{$dir}/final.json", time() - 60);
+        $exports = 0;
+        $this->partialMock(\App\Services\V2DiagnoseRunner::class, function ($m) use ($dir, &$exports) {
+            $m->shouldReceive('export')->andReturnUsing(function () use ($dir, &$exports) {
+                $exports++;
+                foreach (['view.json', 'heat.json', 'view_meta.json'] as $f) {
+                    file_put_contents("{$dir}/{$f}", '{"x":1}');
+                }
+                return ['ok' => true, 'problems' => ['a region is off its tile']];
+            });
+        });
+
+        $this->artisan('v2:viewer-files')->expectsOutputToContain('1 of 1 runs built')->assertSuccessful();
+        $this->assertSame(1, $exports);
+        // The copies the page is served are ready too, and the display check is on the run.
+        $this->assertSame('{"x":1}', gzdecode(file_get_contents("{$dir}/view.json.gz")));
+        $this->assertFileExists("{$dir}/heat.json.gz");
+        $this->assertContains('Display check: a region is off its tile', $run->fresh()->warnings);
+
+        // Current files are left alone: the command can be run again at no cost.
+        $this->artisan('v2:viewer-files', ['ids' => [$run->id]])->expectsOutputToContain('0 of 1 runs built');
+        $this->assertSame(1, $exports);
+    }
+
     public function test_the_type_is_decided_on_zoom_images_and_true_lumens_only(): void
     {
         $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));

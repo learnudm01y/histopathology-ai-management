@@ -573,23 +573,11 @@ class V2DiagnoseController extends Controller
         return response()->file($gz, $headers + ['Content-Encoding' => 'gzip']);
     }
 
-    /**
-     * Runs finished before view.json/heat.json/view_meta.json existed get
-     * them — and the display check — built from their final.json on first view.
-     * view_meta.json is written last, so its date stands for all three.
-     */
+    /** A run whose viewer files were never built (or are older than its result) gets them now. */
     private function ensureViewerFiles(V2Diagnosis $run): void
     {
-        $dir = $run->run_dir;
-        if (is_file("{$dir}/view.json") && is_file("{$dir}/heat.json") && is_file("{$dir}/view_meta.json")
-            && filemtime("{$dir}/view_meta.json") >= filemtime("{$dir}/final.json")) {
-            return;
-        }
         try {
-            $r = $this->runner->export($run);
-            $checks = collect($r['problems'] ?? [])->map(fn ($p) => "Display check: {$p}")->all();
-            $run->update(['warnings' => array_values(array_unique(array_merge(
-                array_filter($run->warnings ?? [], fn ($w) => ! str_starts_with($w, 'Display check:')), $checks)))]);
+            $this->runner->ensureViewerFiles($run);
         } catch (\Throwable $e) {
             Log::error("[V2Diagnose] viewer files for run #{$run->id} could not be built: {$e->getMessage()}");
         }

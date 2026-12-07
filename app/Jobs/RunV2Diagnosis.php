@@ -171,6 +171,12 @@ class RunV2Diagnosis implements ShouldQueue
                 'warnings'      => $final['warnings'] ?? [],
                 'finished_at'   => now(),
             ]);
+            // What the run page draws from, built now so its first view does not wait for it.
+            try {
+                $runner->ensureViewerFiles($run);
+            } catch (\Throwable $e) {
+                Log::warning("[V2Diagnose] run #{$run->id}: viewer files left to the first view: {$e->getMessage()}");
+            }
             $run->stage('completed', 'Done — ' . ($final['regions'] ?? 0) . ' regions drawn on the slide.');
         } catch (\Throwable $e) {
             $runner->dropSlide($run);

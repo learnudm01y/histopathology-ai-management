@@ -1203,6 +1203,41 @@ class V2DiagnoseRunner
         return $this->python([base_path('scripts/v2_tools.py'), 'export', $this->runDir($run)], 600);
     }
 
+    /**
+     * The files the run page draws from — view.json, heat.json, view_meta.json
+     * and the gzip copies it serves — built from final.json. A run builds them
+     * as it finishes; until 2026-12-07 every run left them to the first view of
+     * its page, which then waited seconds on a large final.json (run #174: 5 s,
+     * 155 runs still unbuilt). Older runs: `php artisan v2:viewer-files`.
+     * view_meta.json is written last, so its date stands for all three.
+     * Returns true when the files were (re)built.
+     */
+    public function ensureViewerFiles(V2Diagnosis $run): bool
+    {
+        $dir = $this->runDir($run);
+        if (! is_file("{$dir}/final.json")) {
+            return false;
+        }
+        $built = false;
+        if (! (is_file("{$dir}/view.json") && is_file("{$dir}/heat.json") && is_file("{$dir}/view_meta.json")
+               && filemtime("{$dir}/view_meta.json") >= filemtime("{$dir}/final.json"))) {
+            $r = $this->export($run);
+            $checks = array_map(fn ($p) => "Display check: {$p}", $r['problems'] ?? []);
+            $run->update(['warnings' => array_values(array_unique(array_merge(
+                array_filter($run->warnings ?? [], fn ($w) => ! str_starts_with($w, 'Display check:')), $checks)))]);
+            $built = true;
+        }
+        // The page fetches these two gzipped; compressing 3 MB on that request cost it too.
+        foreach (['view.json', 'heat.json'] as $name) {
+            $file = "{$dir}/{$name}";
+            if (is_file($file) && (! is_file("{$file}.gz") || filemtime("{$file}.gz") < filemtime($file))) {
+                file_put_contents("{$file}.gz", gzencode((string) file_get_contents($file), 6));
+                $built = true;
+            }
+        }
+        return $built;
+    }
+
     /** Drop the stored tiles and the slide copy; keep what Claude saw and what was drawn. */
     public function cleanup(V2Diagnosis $run): void
     {

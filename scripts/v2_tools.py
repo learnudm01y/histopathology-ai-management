@@ -1460,7 +1460,6 @@ def cmd_export(a) -> None:
     final["checks"] = checks
     final["warnings"] += [f"Display check: {p}" for p in problems]
     save(os.path.join(run, "final.json"), final)
-    export(run, final)
     for name in ("coverage", "overview"):
         _png_to_jpg(run, name)
     sizes = export(run, final)
