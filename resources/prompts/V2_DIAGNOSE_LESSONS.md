@@ -369,6 +369,39 @@ seem no longer to be in view by the time the answer is written. Still open:
 record what the survey crops show as they are read, as the sheets already
 are.
 
+## The independent type check (2026-12-07)
+
+A rule in the prompt could not stop the ILC → IDC error: the first reading
+decides at the end of a long session, from images it may no longer see. So
+the type of a breast carcinoma (IDC, ILC, MIXED) is read a second time by a
+fresh session that sees only twelve 40x crops of the invasive tumour, cut by
+the tool across the tumour the first reading drew and away from what it
+called in situ or normal (#189's lumen was a duct's), and is not told the
+first answer (`resources/prompts/v2_type_check.md`, `typeCheck()`). A type
+stands only when both agree; otherwise the run says "type not confirmed —
+E-cadherin needed" and scores as tumour found, type open.
+
+**Run on all 56 finished IDC/ILC runs** (`php artisan v2:type-check`; 25–50 s
+each with a slide copy, 14 s of it the model; through the Drive mount the
+crops took 500 s):
+
+- First reading right 50 of 56; second reading right 49 of 56.
+- **Confirmed 48 (86%), right 46 of 48.** Wrong first readings caught: 4 of 6
+  (#129, #136, #189, #192). Missed: #190 and #201, where both readings said IDC.
+- Cost: four right answers lost their confirmation (#19 undecided; #34, #36,
+  #55 IDC read ILC by the second).
+- **Held-out only (45 runs, the fair measure — the check was written after
+  studying #129/#189/#190/#192):** confirmed 42, right 41 (98%); not confirmed
+  3 (#34, #55 right, #136 wrong); confirmed wrong 1 (#201).
+
+So the list goes from 6 wrong to 2 wrong, at the price of 4 right types shown
+as unconfirmed. The type is never certain on H&E; the check makes the
+platform say so when it is not.
+
+Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
+found glomeruloid microvascular proliferation in two places (P312, P499 at
+20x) with bizarre giant cells — grade 4 histology on this slide.
+
 ## Isolation: how the model is kept from cheating
 
 The run folder sits inside the application, so an unscoped tool reaches .env,

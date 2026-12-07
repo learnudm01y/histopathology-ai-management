@@ -147,6 +147,9 @@ return [
         1609 => 'TCGA-75-5122 DX1: every tile is an eosinophil-rich histiocytic and lymphoid infiltrate '
               . '(likely smoking-related Langerhans cell histiocytosis) with no recognisable adenocarcinoma; '
               . 'the case is adenocarcinoma, stage IB, so this block may not hold the tumour',
+        1597 => 'TCGA-E1-A7YD DX1: recorded as a lower-grade glioma, but three readings (runs #73, #121, #130) found '
+              . 'glomeruloid microvascular proliferation in two separate places (P312, P499) and bizarre giant cells: '
+              . 'grade 4 histology on this slide; the grade of the case may rest on another block or on older grading',
     ],
 
     // Slides whose errors were studied to write the rules in the prompt
