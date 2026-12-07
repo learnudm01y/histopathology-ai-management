@@ -1444,7 +1444,10 @@ def with_code(code: str, text: str) -> str:
     """'IDC — Invasive carcinoma of no special type ...': the abbreviation first,
     once, however the text itself begins."""
     code, text = code.strip(), text.strip()
-    if text.upper().startswith(code.upper()):
+    # The code as a word only: "Suspicious ..." begins with SUSP and
+    # "Mucinous ..." with MUC, and must keep their first letters
+    # (portal run #221 read "SUSP — icious histiocytic lesion").
+    if re.match(re.escape(code) + r"(?![0-9A-Za-z])", text, re.I):
         text = text[len(code):].lstrip(" -—:,")
     return f"{code} — {text}"[:255]
 
