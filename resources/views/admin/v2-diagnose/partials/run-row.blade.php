@@ -38,6 +38,9 @@
           <span>{{ $conf }}%</span><span class="v2-sub">· {{ $r->regions_count }} regions</span>
         </div>
       @endif
+      @if($fd = $r->finalDiagnosis())
+        <div class="v2-final">Final: <b>{{ $fd['code'] }}</b> ({{ $fd['basis'] }})</div>
+      @endif
       @if($tc = $r->type_check)
         {{-- The independent second reading of a breast carcinoma's type. --}}
         @php $ts = \App\Services\V2DiagnoseRunner::typeOutcome($tc); @endphp
@@ -64,7 +67,7 @@
   </td>
   <td class="v2-c-res">
     @if($v)
-      <span class="v2-match {{ $v['result'] }}">{{ ['correct' => '✓ Correct', 'partial' => '≈ Partial', 'wrong' => '✗ Wrong', 'review' => '⚑ Label under review'][$v['result']] }}</span>
+      <span class="v2-match {{ $v['result'] }}">{{ ['correct' => '✓ Correct', 'partial' => '≈ Partial', 'completed' => '✔ Completed by a test', 'wrong' => '✗ Wrong', 'review' => '⚑ Label under review'][$v['result']] }}</span>
       <div class="v2-sub">{{ $v['reason'] }}</div>
     @else
       <span class="v2-missing">{{ $state === 'failed' ? 'failed — no answer' : ($state === 'run' ? 'when the run ends' : ($truth ? '—' : 'cannot be scored')) }}</span>

@@ -158,6 +158,8 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('v2-diagnose/{run}/download/{kind}',   [V2DiagnoseController::class, 'download'])->whereNumber('run')->name('v2-diagnose.download');
         Route::delete('v2-diagnose/{run}',                [V2DiagnoseController::class, 'destroy'])->whereNumber('run')->name('v2-diagnose.destroy');
         Route::post('v2-diagnose/{run}/rerun',           [V2DiagnoseController::class, 'rerun'])->whereNumber('run')->name('v2-diagnose.rerun');
+        Route::post('v2-diagnose/{run}/confirmatory',    [V2DiagnoseController::class, 'confirm'])->whereNumber('run')->name('v2-diagnose.confirm');
+        Route::delete('v2-diagnose/{run}/confirmatory',  [V2DiagnoseController::class, 'unconfirm'])->whereNumber('run')->name('v2-diagnose.unconfirm');
 
         // Cases (patients) — clinical case browser
         Route::get('cases',          [CasesController::class, 'index'])->name('cases.index');

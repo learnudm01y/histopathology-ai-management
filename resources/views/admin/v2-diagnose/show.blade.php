@@ -49,6 +49,10 @@
   .v2-vs.partial{background:#faf0da;border-color:#e8d19a;color:#6b4e0e}
   .v2-vs.wrong{background:#fbe9f0;border-color:#f0c2d3;color:#8c2a4d}
   .v2-vs.review{background:#eceaf4;border-color:#d6d2e6;color:#3f3a56}
+  .v2-vs.completed{background:#e1effa;border-color:#b8d6ee;color:#1d5a86}
+  .v2-confirm{margin-top:.6rem;padding:.7rem .8rem;border:1px dashed #c9c3d8;border-radius:10px;font-size:.9rem}
+  .v2-confirm select,.v2-confirm input{font-size:.85rem;padding:.25rem .4rem;border:1px solid #d6d2e6;border-radius:6px}
+  .v2-confirm .row2{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.4rem}
   .v2-vs.none{background:#f5f3fa;border-color:#e3e0ea;color:#6b6480}
   .v2-code{display:inline-block;background:#4b3a94;color:#fff;border-radius:6px;padding:.05rem .55rem;margin-right:.35rem;letter-spacing:.03em}
   .v2-wr{margin-top:.9rem}
@@ -107,7 +111,7 @@
       @php $v = $run->verdict(); @endphp
       <div class="v2-vs {{ $v['result'] ?? 'none' }}">
         @if($v)
-          <b>{{ ['correct' => '✓ Correct', 'partial' => '≈ Partially correct', 'wrong' => '✗ Wrong', 'review' => '⚑ Label under review'][$v['result']] }}</b>
+          <b>{{ ['correct' => '✓ Correct', 'partial' => '≈ Partially correct', 'completed' => '✔ Completed by a test', 'wrong' => '✗ Wrong', 'review' => '⚑ Label under review'][$v['result']] }}</b>
           against the recorded diagnosis <b>{{ $v['truth'] }}</b> — {{ $v['reason'] }}.
         @else
           No recorded diagnosis for this slide in the archive, so the answer cannot be checked against one.
@@ -162,6 +166,59 @@
             <div style="font-size:.85rem;color:#6b6480;margin-top:.2rem">Second reading: {{ $tc['reason'] }}</div>
           @endif
         </div>
+      @endif
+      @if($run->status === 'completed' && $run->diagnosis_code)
+        @php
+          $fd = $run->finalDiagnosis();
+          $tsOpen = \App\Services\V2DiagnoseRunner::typeOutcome($run->type_check);
+          $isBreastType = in_array(strtoupper($run->diagnosis_code), ['IDC', 'ILC', 'MIXED'], true);
+          // Open: the AI named a test to settle it — a type it did not confirm, a suspicion, a related type.
+          $open = ($v['result'] ?? null) === 'partial'
+              || in_array($tsOpen, ['disputed', 'undetermined', 'low_confidence'], true)
+              || in_array(strtoupper($run->diagnosis_code), ['SUSP', 'NONDX'], true);
+          $defaultTest = $isBreastType ? 'e_cadherin' : 'other';
+        @endphp
+        @if($fd)
+          {{-- The final diagnosis a confirmatory test gave; the AI's answer above stays as it was. --}}
+          <div class="v2-vs completed" style="margin-top:.4rem">
+            <b>Final diagnosis: {{ $fd['code'] }}</b> — from {{ $fd['basis'] }}, entered by {{ $fd['by'] ?? 'unknown' }} on {{ $fd['at'] }}.
+            @if($fd['note'])<div style="font-size:.85rem;margin-top:.2rem">{{ $fd['note'] }}</div>@endif
+            <form method="POST" action="{{ route('admin.v2-diagnose.unconfirm', $run) }}" style="display:inline"
+                  onsubmit="return confirm('Remove this confirmatory test?')">
+              @csrf @method('DELETE')
+              <button type="submit" class="btn btn-link btn-sm p-0">remove</button>
+            </form>
+          </div>
+        @elseif($open)
+          <form method="POST" action="{{ route('admin.v2-diagnose.confirm', $run) }}" class="v2-confirm">
+            @csrf
+            <b>Settle this case with its confirmatory test.</b>
+            The AI left the final answer open. Enter the test's result and the case gets its final diagnosis;
+            the AI's own answer stays as it was.
+            <div class="row2">
+              <select name="test" onchange="this.form.querySelector('.ec').style.display = this.value === 'e_cadherin' ? '' : 'none';
+                                            this.form.querySelector('.ot').style.display = this.value === 'other' ? '' : 'none';">
+                @foreach(\App\Models\V2Diagnosis::CONFIRM_TESTS as $k => $label)
+                  <option value="{{ $k }}" @selected($k === $defaultTest)>{{ $label }}</option>
+                @endforeach
+              </select>
+              <span class="ec" @if($defaultTest !== 'e_cadherin') style="display:none" @endif>
+                <select name="result">
+                  <option value="">E-cadherin result…</option>
+                  <option value="positive">positive — membranous (ductal → IDC)</option>
+                  <option value="negative">negative — lost (lobular → ILC)</option>
+                  <option value="aberrant">aberrant — cytoplasmic or fragmented (lobular → ILC)</option>
+                </select>
+              </span>
+              <span class="ot" @if($defaultTest !== 'other') style="display:none" @endif>
+                <input name="test_name" placeholder="test, e.g. IDH1/2 + TERT" size="22">
+                <input name="final_code" placeholder="final code, e.g. GBM" size="12">
+              </span>
+              <input name="note" placeholder="note (optional)" size="26">
+              <button type="submit" class="btn btn-primary btn-sm">Record</button>
+            </div>
+          </form>
+        @endif
       @endif
       <div class="v2-summary">{{ $run->summary }}</div>
       @if($written)

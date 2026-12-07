@@ -23,7 +23,7 @@ class V2Diagnosis extends Model
         'scale_l0', 'patches', 'run_dir',
         'claude_model', 'claude_session_id', 'prompt', 'raw_output', 'cost_usd',
         'duration_ms', 'num_turns', 'usage',
-        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'error',
+        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'confirmatory', 'error',
         'started_at', 'finished_at',
     ];
 
@@ -32,6 +32,7 @@ class V2Diagnosis extends Model
         'usage'       => 'array',
         'warnings'    => 'array',
         'type_check'  => 'array',
+        'confirmatory' => 'array',
         'sam_refined' => 'boolean',
         'base_mpp'    => 'float',
         'target_mpp'  => 'float',
@@ -121,7 +122,43 @@ class V2Diagnosis extends Model
             return null;
         }
         $code = strtoupper($this->diagnosis_code);
-        [$result, $reason] = match ($truth) {
+        [$result, $reason] = $this->judge($truth, $code);
+        // A breast carcinoma's type stands only when the independent second
+        // reading agrees (type_check). When it does not, the run itself says
+        // the type is not confirmed, so it is scored as tumour found, type open.
+        $tc = $this->type_check;
+        if (in_array($truth, ['IDC', 'ILC'], true) && in_array($code, ['IDC', 'ILC', 'MIXED'], true)
+            && in_array(\App\Services\V2DiagnoseRunner::typeOutcome($tc), ['disputed', 'undetermined', 'low_confidence'], true)) {
+            [$result, $reason] = ['partial', "tumour found; type not confirmed — {$code} on the first reading, "
+                . ($tc['second'] ?? '?') . ' on the independent second'
+                . (($tc['second'] ?? null) === $code ? ' at only ' . ($tc['confidence'] ?? '?') : '') . ' (E-cadherin needed)'];
+        }
+        // The AI left the case open and named the test that settles it; with
+        // that test's result entered the case has its final diagnosis. Counted
+        // apart from the AI's own answers: the AI did not give it, the test did.
+        if ($result === 'partial' && ($final = $this->finalDiagnosis())) {
+            if ($this->judge($truth, $final['code'])[0] === 'correct') {
+                [$result, $reason] = ['completed', "the AI left it open ({$reason}); with {$final['basis']} "
+                    . "the case is {$final['code']}, as recorded"];
+            } else {
+                $reason .= "; with {$final['basis']} the case is {$final['code']}, which is not the recorded {$truth}";
+            }
+        }
+        // A slide whose own tissue contradicts its recorded diagnosis (the
+        // diagnosis is the case's, the slide may come from another block) is
+        // under review: neither right nor wrong until a pathologist decides.
+        // What the answer would have scored stays on the record.
+        if ($note = config('v2_diagnose.label_review')[$this->sample_id] ?? null) {
+            return ['result' => 'review', 'truth' => $truth, 'scored_as' => $result,
+                    'reason' => "the recorded diagnosis is under review for this slide: {$note} (scored as {$result} until then: {$reason})"];
+        }
+        return ['result' => $result, 'truth' => $truth, 'reason' => $reason];
+    }
+
+    /** A code against the recorded class: [correct|partial|wrong, why]. */
+    private function judge(string $truth, string $code): array
+    {
+        return match ($truth) {
             'Normal' => match (true) {
                 in_array($code, ['NORMAL', 'BENIGN'], true) => ['correct', 'no disease called on normal tissue'],
                 $code === 'NONDX' => ['partial', 'no cancer called, but reported as non-diagnostic rather than normal'],
@@ -143,31 +180,40 @@ class V2Diagnosis extends Model
                 default => ['wrong', "tumour found, but typed as {$code}"],
             },
         };
-        // A breast carcinoma's type stands only when the independent second
-        // reading agrees (type_check). When it does not, the run itself says
-        // the type is not confirmed, so it is scored as tumour found, type open.
-        $tc = $this->type_check;
-        if (in_array($truth, ['IDC', 'ILC'], true) && in_array($code, ['IDC', 'ILC', 'MIXED'], true)
-            && in_array(\App\Services\V2DiagnoseRunner::typeOutcome($tc), ['disputed', 'undetermined', 'low_confidence'], true)) {
-            [$result, $reason] = ['partial', "tumour found; type not confirmed — {$code} on the first reading, "
-                . ($tc['second'] ?? '?') . ' on the independent second'
-                . (($tc['second'] ?? null) === $code ? ' at only ' . ($tc['confidence'] ?? '?') : '') . ' (E-cadherin needed)'];
+    }
+
+    /** The confirmatory tests a run left open can be settled with. */
+    public const CONFIRM_TESTS = [
+        'e_cadherin' => 'E-cadherin immunostain (ductal versus lobular)',
+        'other'      => 'Another test (molecular panel, immunostains, deeper levels)',
+    ];
+
+    /** E-cadherin: membranous staining is ductal; loss, or aberrant cytoplasmic staining, is lobular. */
+    public const E_CADHERIN = ['positive' => 'IDC', 'negative' => 'ILC', 'aberrant' => 'ILC'];
+
+    /**
+     * The final diagnosis a confirmatory test gave the case, or null.
+     *
+     * @return array{code: string, basis: string, by: ?string, at: ?string, note: ?string}|null
+     */
+    public function finalDiagnosis(): ?array
+    {
+        $c = $this->confirmatory;
+        if (empty($c['final_code'])) {
+            return null;
         }
-        // A slide whose own tissue contradicts its recorded diagnosis (the
-        // diagnosis is the case's, the slide may come from another block) is
-        // under review: neither right nor wrong until a pathologist decides.
-        // What the answer would have scored stays on the record.
-        if ($note = config('v2_diagnose.label_review')[$this->sample_id] ?? null) {
-            return ['result' => 'review', 'truth' => $truth, 'scored_as' => $result,
-                    'reason' => "the recorded diagnosis is under review for this slide: {$note} (scored as {$result} until then: {$reason})"];
-        }
-        return ['result' => $result, 'truth' => $truth, 'reason' => $reason];
+        $basis = ($c['test'] ?? null) === 'e_cadherin'
+            ? 'E-cadherin ' . ($c['result'] ?? '?')
+            : trim(($c['test_name'] ?? 'a test') . (empty($c['result']) ? '' : ': ' . $c['result']));
+        return ['code' => strtoupper($c['final_code']), 'basis' => $basis, 'by' => $c['by'] ?? null,
+                'at' => $c['at'] ?? null, 'note' => $c['note'] ?? null];
     }
 
     /** The outcomes the results list can be filtered by, in display order. */
     public const OUTCOMES = [
         'correct'  => '✓ Correct',
         'partial'  => '≈ Partial',
+        'completed' => '✔ Completed by a test',
         'wrong'    => '✗ Wrong',
         'review'   => '⚑ Label under review',
         'unscored' => 'Completed, no recorded diagnosis',

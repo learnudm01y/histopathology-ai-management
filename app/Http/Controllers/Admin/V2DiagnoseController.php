@@ -71,9 +71,9 @@ class V2DiagnoseController extends Controller
         // Demo portal runs are outside visitors' slides with no recorded
         // diagnosis: they are not part of this page's results or its tally.
         $outcomes = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
-            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check'])   // the verdict reads the type check
+            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory'])   // the verdict reads both
             ->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
-        $tally = ['correct' => 0, 'partial' => 0, 'wrong' => 0, 'review' => 0];
+        $tally = ['correct' => 0, 'partial' => 0, 'completed' => 0, 'wrong' => 0, 'review' => 0];
         foreach ($outcomes as $o) {
             if (isset($tally[$o])) {
                 $tally[$o]++;
@@ -286,7 +286,7 @@ class V2DiagnoseController extends Controller
     {
         $bySample = $samples->keyBy('id');
         return V2Diagnosis::whereIn('sample_id', $bySample->keys())->latest('id')
-            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check'])
+            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check', 'confirmatory'])
             ->each(fn ($r) => $r->setRelation('sample', $bySample[$r->sample_id]))
             ->groupBy('sample_id');
     }
@@ -705,6 +705,50 @@ class V2DiagnoseController extends Controller
 
         return redirect()->route('admin.v2-diagnose.show', $run)
             ->with('success', "Run #{$run->id} queued again on the same slide; the previous attempt is kept.");
+    }
+
+    /**
+     * The confirmatory test that settles a run the AI left open — E-cadherin
+     * for ductal versus lobular, or another test with the final diagnosis it
+     * gives. Kept with who entered it and when; a re-run keeps it (it belongs
+     * to the case, not to one reading). The AI's own answer is not changed: the
+     * run counts as completed by a test, apart from the AI's answers.
+     */
+    public function confirm(Request $request, V2Diagnosis $run): RedirectResponse
+    {
+        if ($run->status !== 'completed' || ! $run->diagnosis_code) {
+            return back()->withErrors(['confirmatory' => "Run #{$run->id} has no finished answer to settle."]);
+        }
+        $data = $request->validate([
+            'test'       => ['required', 'in:' . implode(',', array_keys(V2Diagnosis::CONFIRM_TESTS))],
+            'result'     => ['nullable', 'string', 'max:120'],
+            'test_name'  => ['required_if:test,other', 'nullable', 'string', 'max:120'],
+            'final_code' => ['required_if:test,other', 'nullable', 'string', 'regex:/^[A-Za-z][A-Za-z0-9-]{1,11}$/'],
+            'note'       => ['nullable', 'string', 'max:500'],
+        ]);
+        if ($data['test'] === 'e_cadherin') {
+            $final = V2Diagnosis::E_CADHERIN[$data['result'] ?? ''] ?? null;
+            if (! $final) {
+                return back()->withErrors(['result' => 'E-cadherin: choose positive, negative or aberrant.'])->withInput();
+            }
+            $name = 'E-cadherin immunostain';
+        } else {
+            $final = strtoupper((string) $data['final_code']);
+            $name = $data['test_name'];
+        }
+        $run->update(['confirmatory' => [
+            'test' => $data['test'], 'test_name' => $name, 'result' => $data['result'] ?? null, 'final_code' => $final,
+            'note' => $data['note'] ?? null, 'by' => $request->user()?->name, 'user_id' => $request->user()?->id,
+            'at' => now()->toDateTimeString(),
+        ]]);
+        return back()->with('success', "Final diagnosis recorded for run #{$run->id}: {$final} ({$name}).");
+    }
+
+    /** Remove a confirmatory test entered by mistake. */
+    public function unconfirm(V2Diagnosis $run): RedirectResponse
+    {
+        $run->update(['confirmatory' => null]);
+        return back()->with('success', "The confirmatory test of run #{$run->id} was removed.");
     }
 
     /**

@@ -67,7 +67,8 @@ class V2DiagnoseTest extends TestCase
         foreach (['2026_09_27_000001_create_v2_diagnoses_table', '2026_09_27_000002_add_usage_to_v2_diagnoses_table',
                   '2026_09_28_000001_add_diagnosis_code_to_v2_diagnoses_table',
                   '2026_12_07_000001_add_origin_to_v2_diagnoses_table',
-                  '2026_12_07_000002_add_type_check_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_07_000002_add_type_check_to_v2_diagnoses_table',
+                  '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
 
@@ -1231,6 +1232,56 @@ class V2DiagnoseTest extends TestCase
             ->assertSee('type not confirmed — readings: ILC 2 · IDC 1');
         $this->actingAs($this->user)->get("/admin/v2-diagnose/{$disputed->id}")->assertOk()
             ->assertSee('independent readings of 24 places gave', false);
+    }
+
+    public function test_a_case_the_ai_left_open_is_settled_by_its_confirmatory_test(): void
+    {
+        $tumour = \Illuminate\Support\Facades\DB::table('categories')->insertGetId(['label_en' => 'tumor']);
+        $ilc = \Illuminate\Support\Facades\DB::table('disease_subtypes')->insertGetId(['category_id' => $tumour, 'name' => 'ILC']);
+        $make = function (string $code, ?array $tc) use ($tumour, $ilc) {
+            $s = Sample::forceCreate(['entity_submitter_id' => 'S', 'category_id' => $tumour, 'disease_subtype_id' => $ilc]);
+            return V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
+                'diagnosis_code' => $code, 'diagnosis' => "{$code} — x", 'type_check' => $tc]);
+        };
+        $open = $make('IDC', ['first' => 'IDC', 'rule' => 'votes', 'status' => 'disputed', 'second' => 'ILC',
+            'votes' => ['ILC' => 2, 'IDC' => 1], 'places' => 24, 'readers' => []]);
+        $this->assertSame('partial', $open->fresh()->outcome());
+        $this->actingAs($this->user)->get("/admin/v2-diagnose/{$open->id}")->assertSee('Settle this case with its confirmatory test');
+
+        // A test is required to say something.
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$open->id}/confirmatory", ['test' => 'e_cadherin'])
+            ->assertSessionHasErrors('result');
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$open->id}/confirmatory", ['test' => 'other', 'test_name' => 'x'])
+            ->assertSessionHasErrors('final_code');
+
+        // E-cadherin lost: lobular, as recorded. The case is completed by the test; the AI's answer is untouched.
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$open->id}/confirmatory",
+            ['test' => 'e_cadherin', 'result' => 'negative', 'note' => 'lab 4471'])->assertRedirect();
+        $open->refresh();
+        $this->assertSame('completed', $open->outcome());
+        $this->assertSame('IDC', $open->diagnosis_code);
+        $this->assertSame(['ILC', 'E-cadherin negative', 'Tester'], [$open->finalDiagnosis()['code'],
+            $open->finalDiagnosis()['basis'], $open->confirmatory['by']]);
+        $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
+            ->assertSee('1 completed by a test')->assertSee('Final:')->assertSee('settled with the tests');
+        $this->actingAs($this->user)->get("/admin/v2-diagnose/{$open->id}")->assertSee('Final diagnosis: ILC');
+
+        // A result that is not the recorded diagnosis settles nothing against it.
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$open->id}/confirmatory", ['test' => 'e_cadherin', 'result' => 'positive']);
+        $this->assertSame('partial', $open->fresh()->outcome());
+        $this->assertStringContainsString('which is not the recorded ILC', $open->fresh()->verdict()['reason']);
+
+        // A wrong answer the AI gave as settled stays wrong, whatever a test says afterwards.
+        $wrong = $make('IDC', null);
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$wrong->id}/confirmatory", ['test' => 'e_cadherin', 'result' => 'negative']);
+        $this->assertSame('wrong', $wrong->fresh()->outcome());
+
+        // Another test names its final diagnosis; a mistaken entry can be removed.
+        $this->actingAs($this->user)->post("/admin/v2-diagnose/{$open->id}/confirmatory",
+            ['test' => 'other', 'test_name' => 'E-cadherin and p120', 'result' => 'p120 cytoplasmic', 'final_code' => 'ilc']);
+        $this->assertSame(['completed', 'ILC'], [$open->fresh()->outcome(), $open->fresh()->finalDiagnosis()['code']]);
+        $this->actingAs($this->user)->delete("/admin/v2-diagnose/{$open->id}/confirmatory")->assertRedirect();
+        $this->assertSame('partial', $open->fresh()->outcome());
     }
 
     public function test_a_finished_breast_carcinoma_is_type_checked_before_its_slide_is_dropped(): void

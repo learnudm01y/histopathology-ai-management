@@ -135,6 +135,8 @@
   .v2-match.partial{background:#faf0da;color:#8a6414}
   .v2-match.wrong{background:#fbe9f0;color:#b03d64}
   .v2-match.review{background:#eceaf4;color:#4f4a66}
+  .v2-match.completed{background:#e1effa;color:#1d5a86}
+  .v2-final{font-size:.8rem;color:#1d5a86;margin-top:.15rem}
   .v2-tally{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:-.3rem 0 .9rem;font-size:.85rem;color:#57516a}
   .v2-eye{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:6px;
           color:#4b3a94;background:#f3f1f8;font-size:1.15rem;text-decoration:none;transition:background .15s,color .15s}
@@ -458,15 +460,16 @@
       @endif
     </div>
 
-    @php $scored = $tally['correct'] + $tally['partial'] + $tally['wrong']; @endphp
+    @php $scored = $tally['correct'] + $tally['partial'] + $tally['completed'] + $tally['wrong']; @endphp
     @if($scored)
     <div class="v2-tally" title="Finished runs whose slide has a recorded diagnosis in the archive, compared with it.">
       Against the recorded diagnosis ({{ $scored }} {{ array_filter(\Illuminate\Support\Arr::except($rf, 'out')) ? 'filtered ' : '' }}results):
       <span class="v2-match correct">✓ {{ $tally['correct'] }} correct</span>
-      <span class="v2-match partial">≈ {{ $tally['partial'] }} partial</span>
+      <span class="v2-match partial" title="The AI found the disease but left the final answer open, and named the test that settles it.">≈ {{ $tally['partial'] }} partial</span>
+      @if($tally['completed'])<span class="v2-match completed" title="Partial answers whose confirmatory test has been entered: the test gave the final diagnosis, as recorded.">✔ {{ $tally['completed'] }} completed by a test</span>@endif
       <span class="v2-match wrong">✗ {{ $tally['wrong'] }} wrong</span>
       @if($tally['review'])<span class="v2-match review" title="The slide's tissue contradicts its recorded diagnosis; a pathologist decides. Not counted.">⚑ {{ $tally['review'] }} label under review</span>@endif
-      <span>· {{ round($tally['correct'] / $scored * 100) }}% fully correct</span>
+      <span>· {{ round($tally['correct'] / $scored * 100) }}% fully correct by the AI @if($tally['completed']) · {{ round(($tally['correct'] + $tally['completed']) / $scored * 100) }}% settled with the tests @endif</span>
     </div>
     @endif
     @if($runs->isEmpty())
