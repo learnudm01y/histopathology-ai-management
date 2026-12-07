@@ -178,5 +178,7 @@ return [
         1395,   // TCGA-AC-A23C (IDC): Nottingham 1 → 2, run #15
         1396,   // TCGA-AC-A62V (IDC): Nottingham 3 → 2, run #16
         1544,   // TCGA-AN-A0XW (IDC): grade 2 → "high-grade", run #19
+        // 2026-12-07: lumens on views, and the in-situ type.
+        1272,   // TCGA-OL-A66K (ILC): IDC from vacuoles and clefts read as lumens; LCIS read as DCIS/UDH, run #129
     ],
 ];

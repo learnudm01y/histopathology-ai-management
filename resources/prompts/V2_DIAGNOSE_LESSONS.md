@@ -289,6 +289,44 @@ but not audited.
   tuning slides. Unseen slides exist only for breast:
   `php artisan v2:evaluate --queue --written --classes=IDC,ILC --per-class=N`.
 
+## Wrong answers on the list, 2026-12-07
+
+Four runs show "wrong". Two were not readings and two were not the model in use:
+
+- **#134 (TCGA-E2-A1IJ, ILC → "IDC — pending") and #135 (ILC → "ILC — pending",
+  counted correct).** The account's access was cut mid-reading ("Your
+  organization has disabled Claude subscription access"). The model writes
+  result.json batch by batch, so a well-formed draft existed, and the job
+  finalized it because "validation decides" after an error ending. Fixes: an
+  error ending is never finalized; the session is resumed to finish the reading,
+  and the run fails if it cannot (RunV2Diagnosis::unfinished). The validator
+  rejects a summary, diagnosis or grade basis that is only a placeholder, a
+  summary under four lines, and a line 1 that does not start with the code
+  (162 of 162 finished summaries pass; only #134 and #135 fail).
+- **#167 (LGG → NORMAL) and #177 (PRAD → BENIGN)** were the Sonnet arm of the
+  speed test (E3), with 0–1 zooms. The model in use was right on both slides.
+  Not studied further: that model is not used.
+
+### Run #129 — TCGA-OL-A66K, recorded ILC, answered IDC (0.85), held-out
+
+- **Report:** invasive lobular carcinoma, SBR grade II, with LCIS and ALH.
+- **Tissue at 20× (its own and the survey crops):** single files, loosely
+  cohesive cords and small rounded lumen-less nests of plump cells with
+  vesicular nuclei; many cells hold a clear **intracytoplasmic vacuole** that
+  pushes the nucleus into a crescent, and the cords are edged by **retraction
+  clefts**. No space ringed by polarised cells. Pleomorphic ILC, as recorded.
+  Its "DCIS vs UDH" focus (P347) is a solid fill of small, uniform, loosely
+  cohesive cells expanding the spaces: LCIS, as the report says.
+- **Why wrong:** it judged lumens on views (~10×) — "lumens are seen in many
+  areas" — with two zooms on 367 tiles. The rule asked for three zooms only
+  before an ILC call, not before IDC, and never said what a true lumen is.
+- **Changes:** zoom three areas before **either** type and decide lumens on
+  zooms only; a true lumen is ringed by several cells with apical cytoplasm
+  facing it; intracytoplasmic vacuoles, retraction clefts and encircled benign
+  ducts are not lumens (and vacuoles point to ILC). The in-situ component
+  usually shares the invasive type; a monotonous fill is never UDH. Guarded
+  both ways: true lumens still make pure ILC unlikely (#36).
+
 ## Isolation: how the model is kept from cheating
 
 The run folder sits inside the application, so an unscoped tool reaches .env,

@@ -54,6 +54,16 @@ TUMOUR_LABELS = {"tumour", "in_situ", "lymphovascular_invasion"}
 REGION_LABELS = TUMOUR_LABELS | {"necrosis", "lymphoid", "normal", "other"}
 TISSUE_KINDS = {"tumour", "stroma", "fat", "lymphoid", "necrosis", "normal", "mixed", "other", "background"}
 MAX_SUMMARY_LINES = 5
+# Every finished summary has its five lines (162 of 162 completed runs,
+# 2026-12-07); a draft written after the first sheets has one.
+MIN_SUMMARY_LINES = 4
+# A field that says nothing yet. The model writes result.json as it reads, so a
+# reading cut short leaves a well-formed draft: runs #134 and #135 were stopped
+# by the account and their "IDC — pending" drafts were recorded as answers.
+# Matched against the whole field, so "molecular testing pending" in a real
+# answer is untouched.
+PLACEHOLDER_RE = re.compile(r"^[\W_]*(?:pending|tbd|todo|to ?do|placeholder|draft|in progress|"
+                            r"to be (?:determined|done|completed|written|added|filled(?: in)?))?[\W_]*$", re.I)
 CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{1,11}$")
 # The written findings, as fields the platform can check against a pathology
 # report (app/Services/V2WrittenCheck.php).
@@ -892,11 +902,27 @@ def validate(run: str, box_rule: bool = True) -> tuple[dict | None, list, list]:
         lines = [ln for ln in s.strip().splitlines() if ln.strip()]
         if len(lines) > MAX_SUMMARY_LINES:
             errors.append(f"summary: {len(lines)} lines; at most {MAX_SUMMARY_LINES} are allowed")
+        elif len(lines) < MIN_SUMMARY_LINES:
+            errors.append(f"summary: {len(lines)} line(s); write the five lines the instructions set out "
+                          "(diagnosis, morphology, extent, written findings, caveat)")
     if not isinstance(r.get("diagnosis"), str) or not r["diagnosis"].strip():
         errors.append("diagnosis: required, a non-empty string")
-    if not (isinstance(r.get("diagnosis_code"), str) and CODE_RE.match(r["diagnosis_code"])):
+    code = r.get("diagnosis_code")
+    if not (isinstance(code, str) and CODE_RE.match(code)):
         errors.append("diagnosis_code: required, the standard abbreviation of the diagnosis "
                       "(e.g. IDC, ILC, DCIS), 2-12 letters/digits")
+    else:
+        if isinstance(s, str) and s.strip() and not s.strip().upper().startswith(code.upper()):
+            errors.append(f"summary: line 1 must start with the diagnosis code ({code})")
+        # The code alone, or the code and a placeholder, is not yet a diagnosis.
+        for field, text in (("summary", s), ("diagnosis", r.get("diagnosis"))):
+            if isinstance(text, str) and text.strip() and PLACEHOLDER_RE.match(
+                    re.sub(rf"^\s*{re.escape(code)}\b", "", text.strip(), flags=re.I)):
+                errors.append(f"{field}: still a placeholder ({text.strip()[:40]!r}); finish the reading and write it")
+    rep0 = r.get("report")
+    if isinstance(rep0, dict) and isinstance(rep0.get("grade_basis"), str) and rep0["grade_basis"].strip() \
+            and PLACEHOLDER_RE.match(rep0["grade_basis"].strip()):
+        errors.append(f"report.grade_basis: still a placeholder ({rep0['grade_basis'].strip()[:40]!r})")
     for field in ("summary", "diagnosis"):
         if isinstance(r.get(field), str) and ARABIC_RE.search(r[field]):
             errors.append(f"{field}: must be written in English")

@@ -1112,4 +1112,48 @@ class V2DiagnoseTest extends TestCase
         $this->assertStringNotContainsStringIgnoringCase('timed', $tpl);
         $this->assertStringNotContainsString('"patches": [', $tpl);
     }
+
+    public function test_a_reading_cut_short_is_never_recorded_as_an_answer(): void
+    {
+        // Runs #134/#135: the account was cut off mid-reading, and the draft the
+        // model had been writing ("IDC — pending") was recorded as the answer.
+        Queue::fake();
+        $sample = $this->sample();
+        $this->preparedSlide((string) $sample->id);
+        $run = V2Diagnosis::create(['sample_id' => $sample->id, 'organ' => 'Breast', 'status' => 'queued']);
+        $cut = ['is_error' => true, 'subtype' => 'success', 'session_id' => 's1',
+                'result' => 'Your organization has disabled Claude subscription access for Claude Code'];
+        $prompts = [];
+        $runner = $this->partialMock(\App\Services\V2DiagnoseRunner::class, function ($m) use ($cut, &$prompts) {
+            // The first call, then each repair resumes the session to finish the reading.
+            $m->shouldReceive('claude')->times(3)->andReturnUsing(function ($run, $prompt) use ($cut, &$prompts) {
+                $prompts[] = $prompt;
+                return $cut;
+            });
+            $m->shouldReceive('finalize')->never();     // the draft is never taken as the answer
+        });
+        (new RunV2Diagnosis($run->id))->handle($runner);
+
+        $run->refresh();
+        $this->assertSame('failed', $run->status);
+        $this->assertNull($run->diagnosis_code);
+        $this->assertStringContainsString('disabled Claude subscription access', $run->error);
+        $this->assertStringContainsString('not recorded as an answer', $run->error);
+        $this->assertStringContainsString('stopped before it was finished', $prompts[1]);
+    }
+
+    public function test_the_type_is_decided_on_zoom_images_and_true_lumens_only(): void
+    {
+        $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));
+        // Run #129 called ILC ductal from "lumens" that were intracytoplasmic vacuoles and
+        // retraction clefts, seen on views; the zoom duty was only before an ILC call.
+        $this->assertStringContainsString('Before giving either type', $tpl);
+        $this->assertStringContainsString('never on views', $tpl);
+        foreach (['intracytoplasmic vacuole', 'retraction', 'targetoid'] as $mimic) {
+            $this->assertStringContainsString($mimic, $tpl);
+        }
+        // Both directions stay guarded (run #36: true lumens in an IDC read as ILC).
+        $this->assertStringContainsString('make pure ILC unlikely', $tpl);
+        $this->assertStringContainsString('in-situ component usually shares', $tpl);
+    }
 }

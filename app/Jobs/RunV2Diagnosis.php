@@ -134,7 +134,7 @@ class RunV2Diagnosis implements ShouldQueue
 
             $run->stage('finalising', 'Checking the result and converting it to slide coordinates.');
             $runner->mark($run, 'finalising', 'Diagnosis received — checking it and converting it to slide coordinates');
-            $final = $runner->finalize($run);
+            $final = $this->claudeEnding ? $this->unfinished() : $runner->finalize($run);
 
             $attempts = (int) config('v2_diagnose.claude.repair_attempts', 2);
             for ($i = 1; empty($final['ok']) && $i <= $attempts && $session; $i++) {
@@ -150,13 +150,14 @@ class RunV2Diagnosis implements ShouldQueue
                 $session = $out['session_id'] ?? $session;
                 $run->stage('finalising', 'Checking the repaired result.');
                 $runner->mark($run, 'finalising', 'Corrected diagnosis received — checking it again');
-                $final = $runner->finalize($run);
+                $final = $this->claudeEnding ? $this->unfinished() : $runner->finalize($run);
             }
 
             if (empty($final['ok'])) {
-                throw new \RuntimeException(($this->claudeEnding ? "{$this->claudeEnding}. " : '')
-                    . 'The analysis result did not pass validation: '
-                    . implode(' | ', array_slice($final['errors'] ?? ['unknown'], 0, 8)));
+                throw new \RuntimeException($this->claudeEnding
+                    ? "{$this->claudeEnding}. The reading was not finished, so its draft was not recorded as an answer."
+                    : 'The analysis result did not pass validation: '
+                      . implode(' | ', array_slice($final['errors'] ?? ['unknown'], 0, 8)));
             }
 
             $runner->cleanup($run);
@@ -288,9 +289,11 @@ class RunV2Diagnosis implements ShouldQueue
             'duration_ms' => ($run->duration_ms ?? 0) + (int) ($out['duration_ms'] ?? 0),
             'num_turns'   => ($run->num_turns ?? 0) + (int) ($out['num_turns'] ?? 0),
         ]);
-        // An error ending (max turns, for one) can still leave a valid
-        // result.json behind, so validation decides — the ending is only
-        // remembered to explain a failure if validation then fails too.
+        // An error ending leaves the result.json the model was writing as it
+        // read, and a draft is well-formed from the first batch of sheets on:
+        // runs #134/#135 were cut off by the account and their "pending"
+        // drafts were recorded as answers. So an error ending is never
+        // finalized; the session is resumed to finish (unfinished()).
         $this->claudeEnding = ! empty($out['is_error'])
             ? 'The analysis ended with ' . ($out['subtype'] ?? 'an error') . ': '
               . mb_substr((string) ($out['result'] ?? ''), 0, 300)
@@ -298,6 +301,14 @@ class RunV2Diagnosis implements ShouldQueue
     }
 
     private ?string $claudeEnding = null;
+
+    /** The answer to a call that ended on an error: its draft is not a reading, so it goes back to be finished. */
+    private function unfinished(): array
+    {
+        return ['ok' => false, 'errors' => ["The analysis stopped before it was finished ({$this->claudeEnding}), "
+            . 'so result.json is only a draft. Finish reading the slide as the instructions set out, complete '
+            . 'every field of result.json, and validate it.']];
+    }
 
     /**
      * Stop a run whose model stepped outside its folder or whose helper
