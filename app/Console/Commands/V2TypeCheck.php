@@ -38,11 +38,23 @@ class V2TypeCheck extends Command
                     continue;
                 }
                 $t = microtime(true);
+                $placed = false;
                 try {
+                    // Twelve crops read through the Drive mount took 500 s (run #192); a
+                    // copy of the slide, as a run gets it, takes ~20 s a GB and is dropped after.
+                    $tiling = json_decode((string) @file_get_contents($runner->runDir($run) . '/tiling.json'), true) ?: [];
+                    if (! empty($tiling['stored_px']) && ! (! empty($tiling['slide_file']) && is_file($tiling['slide_file']))) {
+                        $runner->ensureSlide($run);
+                        $placed = true;
+                    }
                     $tc = $runner->typeCheck($run, (string) $run->diagnosis_code, $this->slideFor($runner, $run));
                 } catch (\Throwable $e) {
                     $tc = ['status' => 'not_run', 'first' => $run->diagnosis_code, 'reason' => mb_substr($e->getMessage(), 0, 300),
                            'at' => now()->toDateTimeString()];
+                } finally {
+                    if ($placed) {
+                        $runner->dropSlide($run);
+                    }
                 }
                 $warnings = array_values(array_filter($run->warnings ?? [], fn ($w) => ! str_starts_with($w, 'Type not confirmed')));
                 if ($w = V2DiagnoseRunner::typeWarning($tc)) {
