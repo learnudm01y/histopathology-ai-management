@@ -18,10 +18,10 @@ here, so that nothing numeric depends on a language model doing arithmetic:
     contours RUN P007 [--level 0.55]
                               density iso-contours of one tile in view px — for the model
     export   RUN              rebuild view.json/heat.json and the display check from final.json
-    typecrops RUN [N] [--slide S]
-                              N 40x crops spread over the invasive tumour the first reading drew,
-                              for the independent type check -> RUN/typecheck/ (never for the model's
-                              own session)
+    typecrops RUN [N] [--readers R] [--slide S]
+                              N places spread over the invasive tumour the first reading drew, dealt
+                              out to R independent type-check readers, each place at 20x and 40x
+                              -> RUN/typecheck/rK/ (never for the model's own session)
     validate RUN              check RUN/result.json against the contract; exit 1 on errors
     finalize RUN [--sam-ckpt ...]
                               validate, (optionally) refine with SAM, convert to level-0
@@ -804,7 +804,8 @@ def cmd_survey(a) -> None:
 # ═════════════════════════════════════════════════════════════════════════════
 
 TYPE_CROP_PX = 1000
-TYPE_CROP_MPP = 0.25          # a 40x objective: cell borders, intracytoplasmic lumina, mucin dots
+TYPE_CROP_MPP = 0.25          # 40x: cell borders, intracytoplasmic lumina, mucin dots
+TYPE_CTX_MPP = 0.5            # 20x, 500 um across: whether the cells form glands, cords or nests
 TYPE_SKIP_LABELS = {"in_situ", "normal", "lymphoid", "necrosis"}
 
 
@@ -858,9 +859,9 @@ def type_points(final: dict, density: dict, n: int) -> list:
     return picks
 
 
-def type_crop(slide, base_mpp: float, x: float, y: float, out_path: str) -> None:
-    """A TYPE_CROP_PX square centred on level-0 (x, y), at TYPE_CROP_MPP or the slide's own resolution if coarser."""
-    per = max(1.0, TYPE_CROP_MPP / base_mpp) if base_mpp else 1.0     # level-0 px per output px
+def type_crop(slide, base_mpp: float, x: float, y: float, out_path: str, mpp: float = TYPE_CROP_MPP) -> None:
+    """A TYPE_CROP_PX square centred on level-0 (x, y), at *mpp* or the slide's own resolution if coarser."""
+    per = max(1.0, mpp / base_mpp) if base_mpp else 1.0               # level-0 px per output px
     size = TYPE_CROP_PX * per
     lvl = slide.get_best_level_for_downsample(per)
     ds = slide.level_downsamples[lvl]
@@ -872,8 +873,17 @@ def type_crop(slide, base_mpp: float, x: float, y: float, out_path: str) -> None
 
 
 def cmd_typecrops(a) -> None:
-    """Crops of the invasive tumour for the type check -> RUN/typecheck/crop_NN.jpg (never shown to the first reading)."""
+    """Places of the invasive tumour for the type check, split between independent readers.
+
+    Each reader gets its own folder (RUN/typecheck/r1, r2, ...) holding only its
+    places, spread over the whole tumour (k-means clusters dealt out in turn), and
+    each place twice: site_NN_20x.jpg, 500 um across, for the architecture
+    (glands, cords, nests), and site_NN_40x.jpg, its centre at 0.25 um/px, for the
+    cells. One reader on twelve 250 um crops saw too little: it hedged on right
+    answers and called the other type where a crop fell on loose cells (2026-12-07).
+    """
     import openslide
+    import shutil
     final = load(os.path.join(a.run, "final.json"))
     dpath = os.path.join(a.run, "density.json")
     density = load(dpath)["tiles"] if os.path.isfile(dpath) else {}
@@ -881,22 +891,27 @@ def cmd_typecrops(a) -> None:
     path = a.slide or tiling.get("slide_file")
     if not path or not os.path.isfile(path):
         out({"error": "the slide is not available to cut the type-check crops from"}, 1)
-    points = type_points(final, density, max(1, min(24, a.n)))
+    points = type_points(final, density, max(1, min(48, a.n)))
     if not points:
         out({"error": "the first reading marked no invasive tumour to check"}, 1)
+    readers = max(1, min(a.readers, len(points)))
     slide = openslide.OpenSlide(path)
     base = float(tiling.get("base_mpp") or slide.properties.get("openslide.mpp-x") or 0.25)
     folder = os.path.join(a.run, "typecheck")
-    os.makedirs(folder, exist_ok=True)
-    for f in os.listdir(folder):
-        if f.startswith("crop_") and f.endswith(".jpg"):
-            os.remove(os.path.join(folder, f))
-    crops = []
-    for i, (pid, x, y) in enumerate(points, 1):
-        name = f"crop_{i:02d}.jpg"
-        type_crop(slide, base, x, y, os.path.join(folder, name))
-        crops.append({"image": name, "tile": pid, "x_l0": round(x), "y_l0": round(y)})
-    out({"ok": True, "crops": crops, "mpp": max(TYPE_CROP_MPP, base), "px": TYPE_CROP_PX})
+    if os.path.isdir(folder):
+        shutil.rmtree(folder)
+    out_readers = []
+    for k in range(readers):
+        sub = os.path.join(folder, f"r{k + 1}")
+        os.makedirs(sub)
+        sites = []
+        for n, (pid, x, y) in enumerate(points[k::readers], 1):
+            type_crop(slide, base, x, y, os.path.join(sub, f"site_{n:02d}_20x.jpg"), TYPE_CTX_MPP)
+            type_crop(slide, base, x, y, os.path.join(sub, f"site_{n:02d}_40x.jpg"), TYPE_CROP_MPP)
+            sites.append({"site": f"site_{n:02d}", "tile": pid, "x_l0": round(x), "y_l0": round(y)})
+        out_readers.append({"folder": f"r{k + 1}", "sites": sites})
+    out({"ok": True, "readers": out_readers, "px": TYPE_CROP_PX,
+         "ctx_mpp": max(TYPE_CTX_MPP, base), "hi_mpp": max(TYPE_CROP_MPP, base)})
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1721,7 +1736,8 @@ def main() -> None:
     p = sub.add_parser("survey"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=12)
     p = sub.add_parser("validate"); p.add_argument("run")
     p = sub.add_parser("export"); p.add_argument("run")
-    p = sub.add_parser("typecrops"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=12)
+    p = sub.add_parser("typecrops"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=24)
+    p.add_argument("--readers", type=int, default=3)
     p.add_argument("--slide", default="", help="the slide to cut from, when the run's own copy is gone")
     p = sub.add_parser("finalize"); p.add_argument("run")
     p.add_argument("--sam-ckpt", default=""); p.add_argument("--sam-model", default="vit_b")

@@ -113,7 +113,26 @@
           No recorded diagnosis for this slide in the archive, so the answer cannot be checked against one.
         @endif
       </div>
-      @if($tc = $run->type_check)
+      @if(($tc = $run->type_check) && isset($tc['votes']))
+        {{-- Independent readings of the type from 20x and 40x places (V2DiagnoseRunner::typeCheck). --}}
+        @php $ts = $tc['status'] ?? ''; @endphp
+        <div class="v2-vs {{ $ts === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">
+          @if($ts === 'confirmed')
+            <b>✓ Type confirmed</b> — {{ count($tc['readers']) }} independent readings of {{ $tc['places'] }} places of the
+            invasive tumour (each at 20× and 40×), none shown this answer or another reading: <b>{{ \App\Services\V2DiagnoseRunner::typeVotesText($tc) }}</b>.
+          @elseif(in_array($ts, ['disputed', 'undetermined'], true))
+            <b>⚠ Type not confirmed</b> — {{ count($tc['readers']) }} independent readings of {{ $tc['places'] }} places gave
+            <b>{{ \App\Services\V2DiagnoseRunner::typeVotesText($tc) }}</b>; this reading gave {{ $tc['first'] }}.
+            E-cadherin is needed to settle ductal versus lobular.
+          @else
+            Type check not run: {{ $tc['reason'] ?? 'unknown' }}.
+          @endif
+          @foreach($tc['readers'] ?? [] as $r)
+            <div style="font-size:.85rem;color:#6b6480;margin-top:.2rem">Reading {{ $loop->iteration }}
+              ({{ $r['places'] }} places): <b>{{ $r['type'] ?? $r['status'] }}</b> — {{ $r['reason'] ?? '' }}</div>
+          @endforeach
+        </div>
+      @elseif($tc)
         {{-- A second, independent reading of the type from 40x crops (V2DiagnoseRunner::typeCheck). --}}
         @php $ts = \App\Services\V2DiagnoseRunner::typeOutcome($tc); @endphp
         <div class="v2-vs {{ $ts === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">

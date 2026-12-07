@@ -43,10 +43,10 @@
         @php $ts = \App\Services\V2DiagnoseRunner::typeOutcome($tc); @endphp
         <div class="v2-sub" style="color:{{ $ts === 'confirmed' ? '#18794e' : '#b4540a' }}">
           @switch($ts ?? '')
-            @case('confirmed') ✓ type confirmed by a second, independent reading @break
-            @case('disputed') ⚠ type not confirmed — second reading: {{ $tc['second'] ?? '?' }} @break
+            @case('confirmed') ✓ type confirmed by {{ isset($tc['votes']) ? 'independent readings (' . \App\Services\V2DiagnoseRunner::typeVotesText($tc) . ')' : 'a second, independent reading' }} @break
+            @case('disputed') ⚠ type not confirmed — {{ isset($tc['votes']) ? 'readings' : 'second reading' }}: {{ \App\Services\V2DiagnoseRunner::typeVotesText($tc) }} @break
             @case('low_confidence') ⚠ type not confirmed — second reading agreed, but only at {{ round(($tc['confidence'] ?? 0) * 100) }}% @break
-            @case('undetermined') ⚠ type not confirmed — second reading undecided @break
+            @case('undetermined') ⚠ type not confirmed — {{ isset($tc['votes']) ? 'readings split: ' . \App\Services\V2DiagnoseRunner::typeVotesText($tc) : 'second reading undecided' }} @break
             @default type check not run
           @endswitch
         </div>

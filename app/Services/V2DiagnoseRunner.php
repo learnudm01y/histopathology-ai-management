@@ -1233,12 +1233,41 @@ class V2DiagnoseRunner
     }
 
     /**
-     * A second, independent reading of the tumour type. A fresh session — no
-     * resume, no project memory — that sees only 40x crops of the invasive
-     * tumour (cut by the tool across the tumour the first reading drew, away
-     * from what it called in situ or normal), and not the first answer, gives
-     * IDC, ILC, MIXED or UNDETERMINED. Its tools are Read on its own folder
-     * only; every call is recorded, and a read outside the folder voids it.
+     * The verdict of independent readers on the first reading's type, fixed
+     * before it was measured (2026-12-07): confirmed when at least two give
+     * the first reading's type and none gives another (UNDETERMINED is no vote
+     * either way); disputed when at least two give the same other type;
+     * undetermined otherwise. Returns [status, the type given most (the first
+     * reading's on a tie), agreeing readers, voting readers].
+     */
+    public static function typeVotes(string $first, array $types): array
+    {
+        $first = strtoupper($first);
+        $types = array_values(array_map('strtoupper', $types));
+        $agree = count(array_filter($types, fn ($t) => $t === $first));
+        $other = array_count_values(array_filter($types, fn ($t) => $t !== $first && $t !== 'UNDETERMINED'));
+        $status = match (true) {
+            $agree >= 2 && ! $other => 'confirmed',
+            $other && max($other) >= 2 => 'disputed',
+            default => 'undetermined',
+        };
+        $counts = array_count_values($types);
+        arsort($counts);
+        $top = (string) array_key_first($counts);
+        return [$status, $agree >= ($counts[$top] ?? 0) ? $first : $top, $agree, count($types)];
+    }
+
+    /**
+     * Independent readings of the tumour type. Fresh sessions — no resume, no
+     * project memory — each in its own folder with only its own places of the
+     * invasive tumour (cut by the tool across the tumour the first reading drew,
+     * away from what it called in situ or normal), each place at 20x for the
+     * architecture and at 40x for the cells, and none told the first answer or
+     * another reader's. They run at once. Their tools are Read on their own
+     * folder only; every call is recorded, and a read outside it voids the check.
+     * Confirmation is their agreement (typeVotes), not a confidence they report:
+     * one reader on twelve 40x crops hedged on right answers and its own figure
+     * of confidence did not tell right from wrong (2026-12-07).
      * $slide: the slide to cut from when the run's own copy is gone.
      * Returns the record kept as the run's type_check.
      */
@@ -1248,16 +1277,13 @@ class V2DiagnoseRunner
         $cc = config('v2_diagnose.claude');
         $dir = $this->runDir($run);
         $started = microtime(true);
-        $args = [base_path('scripts/v2_tools.py'), 'typecrops', $dir, (string) $cfg['crops']];
+        $args = [base_path('scripts/v2_tools.py'), 'typecrops', $dir, (string) $cfg['places'],
+                 '--readers', (string) $cfg['readers']];
         if ($slide) {
             array_push($args, '--slide', $slide);
         }
-        $cut = $this->python($args, 900);
-        $n = count($cut['crops'] ?? []);
-        $folder = "{$dir}/typecheck";
+        $cut = $this->python($args, 1800);
         $tpl = (string) file_get_contents(resource_path('prompts/v2_type_check.md'));
-        $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
-            '{{MPP}}' => (string) $cut['mpp'], '{{UM}}' => (string) round($cut['px'] * $cut['mpp'])]);
 
         // Always the configured model: the check is the platform's, whatever model a comparison run used.
         $model = $cc['model'];
@@ -1272,43 +1298,77 @@ class V2DiagnoseRunner
         if (! empty($cc['home'])) {
             $env['HOME'] = $cc['home'];
         }
-        $process = new Process($cmd, $folder, $env, $prompt, (float) $cfg['timeout']);
-        $process->run();
 
-        [$calls, $result, $outside] = self::readTypeCheckStream((string) $process->getOutput(), $folder);
-        file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
-            fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
-        file_put_contents("{$folder}/claude_call.json", json_encode([
-            'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
-            'seconds' => round(microtime(true) - $started), 'result' => $result,
-            'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
-        ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
+        $procs = [];
+        foreach ($cut['readers'] as $r) {
+            $folder = "{$dir}/typecheck/{$r['folder']}";
+            $n = count($r['sites']);
+            $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
+                '{{CTX_MPP}}' => (string) $cut['ctx_mpp'], '{{CTX_UM}}' => (string) round($cut['px'] * $cut['ctx_mpp']),
+                '{{HI_MPP}}' => (string) $cut['hi_mpp'], '{{HI_UM}}' => (string) round($cut['px'] * $cut['hi_mpp'])]);
+            $process = new Process($cmd, $folder, $env, $prompt, (float) $cfg['timeout']);
+            $process->start();
+            $procs[$r['folder']] = [$process, $folder, $n];
+        }
 
-        $record = ['first' => strtoupper($firstCode), 'crops' => $n, 'mpp' => $cut['mpp'], 'model' => $model,
-                   'prompt_version' => substr(sha1($tpl), 0, 10), 'at' => now()->toDateTimeString(),
-                   'seconds' => (int) round(microtime(true) - $started),
-                   'cost_usd' => round((float) ($result['total_cost_usd'] ?? 0), 4)];
+        $readers = [];
+        $cost = 0.0;
+        foreach ($procs as $name => [$process, $folder, $n]) {
+            $process->wait();
+            [$calls, $result, $outside] = self::readTypeCheckStream((string) $process->getOutput(), $folder);
+            file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
+                fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
+            file_put_contents("{$folder}/claude_call.json", json_encode([
+                'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
+                'result' => $result, 'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
+            ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
+            $cost += (float) ($result['total_cost_usd'] ?? 0);
+            $readers[] = ['reader' => $name, 'places' => $n] + self::readerAnswer($result, $outside, $process->getExitCode());
+        }
+
+        $places = array_sum(array_column($readers, 'places'));
+        $record = ['first' => strtoupper($firstCode), 'rule' => 'votes', 'readers' => $readers, 'places' => $places,
+                   'crops' => 2 * $places, 'model' => $model, 'prompt_version' => substr(sha1($tpl), 0, 10),
+                   'at' => now()->toDateTimeString(), 'seconds' => (int) round(microtime(true) - $started),
+                   'cost_usd' => round($cost, 4)];
+        if (array_filter($readers, fn ($r) => $r['status'] === 'void')) {
+            return $record + ['status' => 'void', 'reason' => 'a reader reached outside its folder; the check is not used'];
+        }
+        $types = array_column(array_filter($readers, fn ($r) => $r['status'] === 'ok'), 'type');
+        if (count($types) < 2) {
+            return $record + ['status' => 'not_run', 'reason' => 'fewer than two readers answered: '
+                . implode(' | ', array_column($readers, 'reason'))];
+        }
+        [$status, $second, $agree, $voting] = self::typeVotes($firstCode, $types);
+        return $record + ['status' => $status, 'second' => $second, 'votes' => array_count_values($types),
+                          'agree' => $agree, 'voting' => $voting,
+                          // The share of readers that agreed — a count, not a figure a model gave.
+                          'confidence' => round($agree / $voting, 2),
+                          'reason' => mb_substr(implode(' · ', array_map(fn ($r) => ($r['type'] ?? $r['status']) . ': '
+                              . ($r['reason'] ?? ''), $readers)), 0, 900)];
+    }
+
+    /** One reader's answer from its result line. */
+    private static function readerAnswer(?array $result, bool $outside, ?int $exit): array
+    {
         if ($outside) {
-            return $record + ['status' => 'void', 'reason' => 'the second reading reached outside its folder; its answer is not used'];
+            return ['status' => 'void', 'reason' => 'read outside its folder'];
         }
         if (! $result || ! empty($result['is_error'])) {
-            return $record + ['status' => 'not_run', 'reason' => mb_substr((string) ($result['result'] ?? 'no result')
-                . ' (exit ' . $process->getExitCode() . ')', 0, 300)];
+            return ['status' => 'not_run', 'reason' => mb_substr((string) ($result['result'] ?? 'no result') . " (exit {$exit})", 0, 200)];
         }
         $answer = preg_match('/\{.*\}/s', (string) ($result['result'] ?? ''), $m) ? json_decode($m[0], true) : null;
         $type = strtoupper((string) ($answer['type'] ?? ''));
         if (! in_array($type, ['IDC', 'ILC', 'MIXED', 'UNDETERMINED'], true)) {
-            return $record + ['status' => 'not_run', 'reason' => 'the second reading gave no usable type: '
-                . mb_substr((string) ($result['result'] ?? ''), 0, 200)];
+            return ['status' => 'not_run', 'reason' => 'no usable type: ' . mb_substr((string) ($result['result'] ?? ''), 0, 160)];
         }
-        return $record + [
-            'status' => self::typeStatus($firstCode, $type), 'second' => $type,
-            'confidence' => is_numeric($answer['confidence'] ?? null) ? (float) $answer['confidence'] : null,
-            'lumen_crops' => array_values((array) ($answer['lumen_crops'] ?? [])),
-            'lobular_crops' => array_values((array) ($answer['lobular_crops'] ?? [])),
-            'tumour_crops' => is_numeric($answer['tumour_crops'] ?? null) ? (int) $answer['tumour_crops'] : null,
-            'reason' => mb_substr((string) ($answer['reason'] ?? ''), 0, 400),
-        ];
+        return ['status' => 'ok', 'type' => $type,
+                'confidence' => is_numeric($answer['confidence'] ?? null) ? (float) $answer['confidence'] : null,
+                'lumen_sites' => array_values((array) ($answer['lumen_sites'] ?? [])),
+                'lobular_sites' => array_values((array) ($answer['lobular_sites'] ?? [])),
+                'tumour_sites' => is_numeric($answer['tumour_sites'] ?? null) ? (int) $answer['tumour_sites'] : null,
+                'reason' => mb_substr((string) ($answer['reason'] ?? ''), 0, 300),
+                'cost_usd' => round((float) ($result['total_cost_usd'] ?? 0), 4)];
     }
 
     /**
@@ -1361,17 +1421,37 @@ class V2DiagnoseRunner
     public static function typeOutcome(?array $tc): ?string
     {
         $status = $tc['status'] ?? null;
-        if ($status === 'confirmed'
+        // A check by several readers is judged by their votes (typeVotes); the
+        // threshold is for the single-reader checks made before it.
+        if ($status === 'confirmed' && ! isset($tc['votes'])
             && (float) ($tc['confidence'] ?? 0) < (float) config('v2_diagnose.type_check.min_confidence', 0.70)) {
             return 'low_confidence';
         }
         return $status;
     }
 
+    /** "IDC 2 · ILC 1" for a vote record, the single reader's type otherwise. */
+    public static function typeVotesText(?array $tc): string
+    {
+        if (empty($tc['votes'])) {
+            return (string) ($tc['second'] ?? '?');
+        }
+        $v = $tc['votes'];
+        arsort($v);
+        return implode(' · ', array_map(fn ($t, $n) => "{$t} {$n}", array_keys($v), $v));
+    }
+
     /** The line a run whose type was not confirmed carries among its warnings. */
     public static function typeWarning(array $tc): ?string
     {
         $tc += ['crops' => '?', 'first' => '?', 'second' => '?'];
+        if (isset($tc['votes'])) {
+            return in_array($tc['status'] ?? null, ['disputed', 'undetermined'], true)
+                ? 'Type not confirmed: ' . count($tc['readers'] ?? []) . ' independent readings of '
+                  . ($tc['places'] ?? '?') . ' places of the invasive tumour (20x and 40x) gave ' . self::typeVotesText($tc)
+                  . "; the first reading gave {$tc['first']}. E-cadherin is needed to settle ductal versus lobular."
+                : null;
+        }
         return match (self::typeOutcome($tc)) {
             'low_confidence' => "Type not confirmed: a second, independent reading of {$tc['crops']} 40x crops also gave "
                 . "{$tc['second']}, but only at {$tc['confidence']}. E-cadherin is needed to settle ductal versus lobular.",

@@ -132,7 +132,11 @@ return [
     // session, or from a duct's lumen (V2_DIAGNOSE_LESSONS.md).
     'type_check' => [
         'enabled'        => (bool) env('V2_TYPE_CHECK', true),
-        'crops'          => (int) env('V2_TYPE_CHECK_CROPS', 12),
+        // Independent readers, and the places of the tumour dealt out between them
+        // (each place at 20x and 40x). One reader on twelve 40x crops hedged on right
+        // answers; confirmation is now the readers' agreement (typeVotes).
+        'readers'        => (int) env('V2_TYPE_CHECK_READERS', 3),
+        'places'         => (int) env('V2_TYPE_CHECK_PLACES', 24),
         'timeout'        => (int) env('V2_TYPE_CHECK_TIMEOUT', 900),
         'max_budget_usd' => (float) env('V2_TYPE_CHECK_MAX_BUDGET_USD', 8),
         // Agreement counts as confirmation only at this confidence of the second

@@ -1194,6 +1194,45 @@ class V2DiagnoseTest extends TestCase
             ->assertSee('1 correct')->assertSee('3 partial')->assertSee('3 wrong');
     }
 
+    public function test_independent_readers_confirm_a_type_only_by_agreeing(): void
+    {
+        $votes = fn (string $first, array $types) => \App\Services\V2DiagnoseRunner::typeVotes($first, $types);
+        // Fixed before it was measured: two agree and none says another type.
+        $this->assertSame(['confirmed', 'IDC', 3, 3], $votes('IDC', ['IDC', 'IDC', 'IDC']));
+        $this->assertSame('confirmed', $votes('idc', ['IDC', 'IDC', 'UNDETERMINED'])[0]);
+        $this->assertSame('undetermined', $votes('IDC', ['IDC', 'IDC', 'ILC'])[0]);       // one dissent is enough
+        $this->assertSame(['disputed', 'ILC', 1, 3], $votes('IDC', ['ILC', 'ILC', 'IDC']));
+        $this->assertSame('undetermined', $votes('ILC', ['IDC', 'MIXED', 'ILC'])[0]);
+        $this->assertSame('undetermined', $votes('IDC', ['UNDETERMINED', 'UNDETERMINED', 'IDC'])[0]);
+
+        $tumour = \Illuminate\Support\Facades\DB::table('categories')->insertGetId(['label_en' => 'tumor']);
+        $ilc = \Illuminate\Support\Facades\DB::table('disease_subtypes')->insertGetId(['category_id' => $tumour, 'name' => 'ILC']);
+        $run = function (string $code, array $types) use ($tumour, $ilc, $votes) {
+            [$status, $second, $agree, $voting] = $votes($code, $types);
+            $s = Sample::forceCreate(['entity_submitter_id' => 'S', 'category_id' => $tumour, 'disease_subtype_id' => $ilc]);
+            return V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed',
+                'diagnosis_code' => $code, 'diagnosis' => "{$code} — x", 'type_check' => [
+                    'first' => $code, 'rule' => 'votes', 'status' => $status, 'second' => $second, 'places' => 24,
+                    'votes' => array_count_values($types), 'agree' => $agree, 'voting' => $voting,
+                    'confidence' => round($agree / $voting, 2),
+                    'readers' => array_map(fn ($t) => ['status' => 'ok', 'type' => $t, 'places' => 8], $types)]]);
+        };
+        // Agreement is a count: two of three is a confirmation, whatever the old 0.70 threshold says.
+        $confirmed = $run('ILC', ['ILC', 'ILC', 'UNDETERMINED'])->fresh();
+        $this->assertSame('confirmed', \App\Services\V2DiagnoseRunner::typeOutcome($confirmed->type_check));
+        $this->assertSame('correct', $confirmed->verdict()['result']);
+        $disputed = $run('IDC', ['ILC', 'ILC', 'IDC'])->fresh();
+        $this->assertSame('partial', $disputed->verdict()['result']);
+        $this->assertStringContainsString('gave ILC 2 · IDC 1; the first reading gave IDC',
+            \App\Services\V2DiagnoseRunner::typeWarning($disputed->type_check));
+
+        $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
+            ->assertSee('type confirmed by independent readings (ILC 2 · UNDETERMINED 1)')
+            ->assertSee('type not confirmed — readings: ILC 2 · IDC 1');
+        $this->actingAs($this->user)->get("/admin/v2-diagnose/{$disputed->id}")->assertOk()
+            ->assertSee('independent readings of 24 places gave', false);
+    }
+
     public function test_a_finished_breast_carcinoma_is_type_checked_before_its_slide_is_dropped(): void
     {
         Queue::fake();
