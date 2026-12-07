@@ -357,6 +357,18 @@ capped at 0.75. The IDC side: 8 of 23 IDC summaries mention single files or
 vacuoles, so neither decides the type alone. Slides 1259, 1279 and 1242 are
 tuning samples.
 
+**Held-out check of the four-step rule (prompt 44ddc1684a, runs #194–#205):**
+12 unseen slides, blind: **IDC 6 of 6, ILC 5 of 6** (was 4/5 and 2/5). All
+twelve stated the lumen count in line 2 ("true lumens in 0 of 7 invasive
+zoom areas"). The miss, #201 (IDC 0.70), kept to the cap and named ILC as not
+excluded — and wrote that the overview, the sheets and 11 of 12 survey crops
+"failed to load". Its session shows every image delivered (63 of 63, no
+error). Ten runs have made this claim (#65, #70, #80, #89, #96, #119, #120,
+#146, #201, #205), all on slides of 119–1,051 tiles: the images read early
+seem no longer to be in view by the time the answer is written. Still open:
+record what the survey crops show as they are read, as the sheets already
+are.
+
 ## Isolation: how the model is kept from cheating
 
 The run folder sits inside the application, so an unscoped tool reaches .env,
