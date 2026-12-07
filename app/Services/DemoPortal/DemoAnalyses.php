@@ -213,23 +213,25 @@ class DemoAnalyses
         return ['waiting' => $waiting, 'running' => $rows->count() - $waiting];
     }
 
+    /**
+     * The run page's own overall percentage (V2DiagnoseRunner::progress: each
+     * step owns a fixed band, so it only moves forward). A step's own count
+     * cannot be used alone: the survey reaches 100% of its sheets and the
+     * report then starts again from its own 35%.
+     */
     private function progress(V2Diagnosis $run, string $status): ?int
     {
         if ($status === 'completed') {
             return 100;
         }
-        if ($status === 'preparing') {
-            return 10;
-        }
-        if ($status === 'finalising') {
-            return 92;
-        }
-        if ($status !== 'analysing') {
+        if (in_array($status, ['failed', 'waiting', 'queued'], true)) {
             return null;
         }
-        $p = json_decode((string) @file_get_contents($this->runner->runDir($run) . '/progress.json'), true) ?: [];
-        $frac = $p['frac'] ?? (! empty($p['total']) ? ($p['done'] ?? 0) / $p['total'] : null);
-        return $frac === null ? 25 : (int) round(25 + 65 * min(1, max(0, (float) $frac)));
+        try {
+            return (int) $this->runner->progress($run)['percent'];
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function errorCode(V2Diagnosis $run): string

@@ -165,7 +165,7 @@ class DemoPortalApiTest extends TestCase
 
         $json = $this->api()->getJson('/api/v1/demo/analyses/DM-1')->assertOk()
             ->assertJsonPath('data.status', 'analysing')
-            ->assertJsonPath('data.progress_percent', 58)
+            ->assertJsonPath('data.progress_percent', 48)
             ->assertJsonPath('data.stage_label', 'Model C is reading the slide')
             ->json();
         $this->assertStringNotContainsString('274 tiles', json_encode($json));
