@@ -327,6 +327,36 @@ Four runs show "wrong". Two were not readings and two were not the model in use:
   usually shares the invasive type; a monotonous fill is never UDH. Guarded
   both ways: true lumens still make pure ILC unlikely (#36).
 
+### Held-out check of that rule (prompt 977e4c191f, runs #184–#193)
+
+Ten unseen slides, blind: IDC 4 correct and 1 SUSP (0.40, partial); **ILC 2
+correct and 3 wrong, all answered IDC at 0.80–0.88.** The rule did not work.
+Every ILC the model got right in any run (15) was described as "discohesive";
+none of the four it got wrong was. In all three new misses the model named
+lobular features and overrode them with lumens "focally":
+
+- **#189 (TCGA-E2-A1L8):** its lumen (P068) is the lumen of a duct lined by
+  atypical cells — a structure it itself called "in situ: possible". Around it,
+  single plasmacytoid cells among lymphocytes.
+- **#190 (TCGA-OL-A66J):** cords one to three cells wide in dense collagen,
+  loosely spaced, vacuolated cells, no ring of polarised cells in its crops.
+- **#192 (TCGA-D8-A1XO):** single files and loose cords full of
+  intracytoplasmic lumina with central pink mucin dots — the mimic the rule
+  named — written as "focal small tubules/lumens".
+- Two zooms each, against "three areas": the rule sat in a long paragraph.
+
+Changes (four-step rule): look at invasive tumour on at least three zooms;
+count lumens in the invasive tumour only — a duct's lumen, and any structure
+called in situ, never counts; judge cohesion cell by cell (straight shared
+borders and smooth edges against loose, unevenly spaced cells without an
+edge); decide — lumens in two or more invasive areas give IDC, a lobular
+pattern with lumens in at most one focus gives ILC, smooth-edged nests and
+sheets give IDC even without lumens. Line 2 states "true lumens in N of M
+invasive zoom areas", and a type chosen against the other's features is
+capped at 0.75. The IDC side: 8 of 23 IDC summaries mention single files or
+vacuoles, so neither decides the type alone. Slides 1259, 1279 and 1242 are
+tuning samples.
+
 ## Isolation: how the model is kept from cheating
 
 The run folder sits inside the application, so an unscoped tool reaches .env,

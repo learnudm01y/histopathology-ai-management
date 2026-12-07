@@ -1177,15 +1177,18 @@ class V2DiagnoseTest extends TestCase
     public function test_the_type_is_decided_on_zoom_images_and_true_lumens_only(): void
     {
         $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));
-        // Run #129 called ILC ductal from "lumens" that were intracytoplasmic vacuoles and
-        // retraction clefts, seen on views; the zoom duty was only before an ILC call.
-        $this->assertStringContainsString('Before giving either type', $tpl);
-        $this->assertStringContainsString('never on views', $tpl);
-        foreach (['intracytoplasmic vacuole', 'retraction', 'targetoid'] as $mimic) {
-            $this->assertStringContainsString($mimic, $tpl);
+        // Runs #129, #189, #190, #192 called ILC ductal from "lumens" that were intracytoplasmic
+        // lumina, retraction clefts or a duct's lumen, seen on views or in one focus.
+        $this->assertStringContainsString('Decide the type on zoom images, never on views', $tpl);
+        foreach (['intracytoplasmic lumen', 'retraction', 'targetoid', 'never supplies a lumen for the invasive type',
+                  'one focus of lumens does not outweigh'] as $rule) {
+            $this->assertStringContainsString($rule, $tpl);
         }
-        // Both directions stay guarded (run #36: true lumens in an IDC read as ILC).
-        $this->assertStringContainsString('make pure ILC unlikely', $tpl);
+        // Both directions stay guarded (run #36: true lumens in an IDC read as ILC; high-grade
+        // IDC has few lumens and solid plasmacytoid sheets).
+        $this->assertStringContainsString('True lumens in two or more separate invasive areas give IDC', $tpl);
+        $this->assertStringContainsString('give IDC even with few or no lumens', $tpl);
+        $this->assertStringContainsString('true lumens in N of M invasive zoom areas', $tpl);
         $this->assertStringContainsString('in-situ component usually shares', $tpl);
     }
 }

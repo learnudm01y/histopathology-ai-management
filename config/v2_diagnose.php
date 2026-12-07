@@ -180,5 +180,9 @@ return [
         1544,   // TCGA-AN-A0XW (IDC): grade 2 → "high-grade", run #19
         // 2026-12-07: lumens on views, and the in-situ type.
         1272,   // TCGA-OL-A66K (ILC): IDC from vacuoles and clefts read as lumens; LCIS read as DCIS/UDH, run #129
+        // The held-out check of that rule (runs #184-#193) found three more, studied for the four-step rule.
+        1259,   // TCGA-E2-A1L8 (ILC): IDC from the lumen of a duct it called in situ, run #189
+        1279,   // TCGA-OL-A66J (ILC): IDC on loose cords with vacuoles, "focal microlumens", run #190
+        1242,   // TCGA-D8-A1XO (ILC): IDC from intracytoplasmic lumina with mucin dots, run #192
     ],
 ];
