@@ -33,21 +33,24 @@ class V2TypeCheck extends Command
 
         if (! $this->option('report')) {
             foreach ($runs as $run) {
-                $done = in_array($run->type_check['status'] ?? null, ['confirmed', 'disputed', 'undetermined'], true);
+                // Done means checked by the current method, the independent readers' votes.
+                $done = isset($run->type_check['votes'])
+                    && in_array($run->type_check['status'] ?? null, ['confirmed', 'disputed', 'undetermined'], true);
                 if ($done && ! $this->option('redo')) {
                     continue;
                 }
                 $t = microtime(true);
                 $placed = false;
                 try {
-                    // Twelve crops read through the Drive mount took 500 s (run #192); a
-                    // copy of the slide, as a run gets it, takes ~20 s a GB and is dropped after.
-                    $tiling = json_decode((string) @file_get_contents($runner->runDir($run) . '/tiling.json'), true) ?: [];
-                    if (! empty($tiling['stored_px']) && ! (! empty($tiling['slide_file']) && is_file($tiling['slide_file']))) {
-                        $runner->ensureSlide($run);
+                    // The run's own copy if it is still there, else a local copy made now: crops
+                    // read through the Drive mount took 25-30 minutes a slide (2026-12-08).
+                    $slide = $this->slideFor($runner, $run);
+                    $mount = rtrim((string) config('services.gdrive_mount', '/mnt/gdrive'), '/');
+                    if (! $slide || str_starts_with($slide, $mount . '/')) {
+                        $slide = $runner->placeSlideCopy($run);
                         $placed = true;
                     }
-                    $tc = $runner->typeCheck($run, (string) $run->diagnosis_code, $this->slideFor($runner, $run));
+                    $tc = $runner->typeCheck($run, (string) $run->diagnosis_code, $slide);
                 } catch (\Throwable $e) {
                     $tc = ['status' => 'not_run', 'first' => $run->diagnosis_code, 'reason' => mb_substr($e->getMessage(), 0, 300),
                            'at' => now()->toDateTimeString()];

@@ -417,6 +417,33 @@ class V2DiagnoseRunner
         }
     }
 
+    /**
+     * A local copy of a finished run's slide, for work after the run (its type
+     * check): linked from the prepared cache when it is there, else copied
+     * straight from Drive as a run's own copy is. Reading crops through the
+     * Drive mount instead took 25-30 minutes a slide (2026-12-08). No progress
+     * is marked: the run has finished. Returns the path; dropSlide() gives it back.
+     */
+    public function placeSlideCopy(V2Diagnosis $run): ?string
+    {
+        if ($cache = $this->prepared($this->preparedKey($run))) {
+            $meta = $this->readJson("{$cache}/meta.json");
+            if (! empty($meta['slide']) && is_file("{$cache}/{$meta['slide']}")) {
+                return "{$cache}/{$meta['slide']}";
+            }
+        }
+        $wsi = $this->resolveWsi($run);
+        if (! $wsi) {
+            return null;
+        }
+        $to = $this->slidePath($run, pathinfo($wsi, PATHINFO_EXTENSION));
+        if (! is_file($to)) {
+            File::ensureDirectoryExists(dirname($to));
+            $this->placeSlide($wsi, $to, null);
+        }
+        return is_file($to) ? $to : null;
+    }
+
     /** Whether slides are copied straight from Drive with rclone (config v2_diagnose.fetch). */
     public function rcloneFetch(): bool
     {
