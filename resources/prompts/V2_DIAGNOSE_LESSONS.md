@@ -441,6 +441,26 @@ checked again): the four become "type not confirmed", eleven right types
 lose their confirmation. The threshold was chosen on these runs; it must be
 checked on new ones before it is trusted.
 
+**The prompt rules of 2026-12-07 are withdrawn (2026-12-08): the first
+reading typed breast carcinoma worse with them.** First-reading IDC/ILC, by
+prompt version, latest attempt of each run:
+
+| prompt | right | IDC↔ILC swapped |
+|---|---|---|
+| up to a6cee69400 (runs #1–#133) | 31 | 1 |
+| 977e4c191f, 44ddc1684a, f3ad4ab691 (runs #134–#218) | 27 | 8 (+2 SUSP) |
+
+ILC alone went from 13 of 14 to 13 of 20, seven of the eight swaps ILC read
+as IDC. The slides differ (later batches took what was left unseen), so this
+does not prove the rules did it, but the misses fit step 4 ("smooth-edged
+nests give IDC even without lumens") and nothing measured shows the rules
+helped. The prompt is back to a6cee69400 word for word. Kept, because they
+are code, not instructions: drafts are never answers, the validator,
+viewer files, the type check. To settle it: run both prompts on the same
+slides — the swapped ones and as many right ones — once the weekly usage
+limit allows. The type-check readers' prompt still carries the four steps;
+it is to be tested the same way.
+
 Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.

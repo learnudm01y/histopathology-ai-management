@@ -1371,24 +1371,18 @@ class V2DiagnoseTest extends TestCase
         $this->assertSame(1, $exports);
     }
 
-    public function test_the_type_is_decided_on_zoom_images_and_true_lumens_only(): void
+    public function test_the_diagnosis_prompt_is_the_version_that_typed_breast_carcinoma_best(): void
     {
+        // a6cee69400 typed IDC/ILC right 31 times in 32 (runs #1-#133). The rules added on
+        // 2026-12-07 (four steps, in-situ type, survey notes) went with 27 in 37, ILC 13 in 20,
+        // most of the misses ILC read as IDC — step 4's "smooth-edged nests give IDC" fits them.
+        // Withdrawn until a test on the same slides shows otherwise.
         $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));
-        // Runs #129, #189, #190, #192 called ILC ductal from "lumens" that were intracytoplasmic
-        // lumina, retraction clefts or a duct's lumen, seen on views or in one focus.
-        $this->assertStringContainsString('Decide the type on zoom images, never on views', $tpl);
-        foreach (['intracytoplasmic lumen', 'retraction', 'targetoid', 'never supplies a lumen for the invasive type',
-                  'one focus of lumens does not outweigh'] as $rule) {
-            $this->assertStringContainsString($rule, $tpl);
+        $this->assertSame('a6cee69400', app(\App\Services\V2DiagnoseRunner::class)->promptVersion());
+        $this->assertStringContainsString('Before giving ILC, zoom into at least three separate areas', $tpl);
+        foreach (['four steps', 'give IDC even with few or no lumens', 'in-situ component usually shares',
+                  'not by its outline'] as $withdrawn) {
+            $this->assertStringNotContainsString($withdrawn, $tpl);
         }
-        // Both directions stay guarded (run #36: true lumens in an IDC read as ILC; high-grade
-        // IDC has few lumens and solid plasmacytoid sheets).
-        $this->assertStringContainsString('True lumens in two or more separate invasive areas give IDC', $tpl);
-        $this->assertStringContainsString('give IDC even with few or no lumens', $tpl);
-        // The nest rule of 2026-12-07 (judge a nest inside, not by its outline) flipped IDC to ILC
-        // in both readings (#207, #209 confirmed wrong; 12 right IDC disputed) and was withdrawn.
-        $this->assertStringNotContainsString('not by its outline', $tpl);
-        $this->assertStringContainsString('true lumens in N of M invasive zoom areas', $tpl);
-        $this->assertStringContainsString('in-situ component usually shares', $tpl);
     }
 }
