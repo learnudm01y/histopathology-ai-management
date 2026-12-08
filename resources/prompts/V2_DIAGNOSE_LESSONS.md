@@ -461,6 +461,22 @@ slides — the swapped ones and as many right ones — once the weekly usage
 limit allows. The type-check readers' prompt still carries the four steps;
 it is to be tested the same way.
 
+**The A/B, same day, settled it the other way — f3ad4ab691 is live again.**
+Both prompts read the same 16 slides at once, blind, without the type check
+(runs #223–#254, listed and counted as comparison runs): the 8 slides
+f3ad4ab691 had swapped, and 8 it had typed right.
+
+| | 8 hard slides | 8 others | all |
+|---|---|---|---|
+| a6cee69400 | right 0, swapped 8 | right 8 | 8 right, 8 swapped |
+| f3ad4ab691 | right 2, swapped 4, SUSP 1, void 1 | right 8 | 10 right, 4 swapped |
+
+The drop seen across batches came from harder slides, not from the rules;
+withdrawing them was the mistake. Both prompts miss most of the hard ILC
+(7 of 7 and 4–5 of 7): alveolar and solid ILC read as ductal is a limit of
+the reading itself, which only E-cadherin settles. #250 was voided by the
+integrity check (a read outside its folder): counted as failed, as it should.
+
 Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.

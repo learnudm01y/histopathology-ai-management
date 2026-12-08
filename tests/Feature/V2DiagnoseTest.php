@@ -1405,16 +1405,14 @@ class V2DiagnoseTest extends TestCase
 
     public function test_the_diagnosis_prompt_is_the_version_that_typed_breast_carcinoma_best(): void
     {
-        // a6cee69400 typed IDC/ILC right 31 times in 32 (runs #1-#133). The rules added on
-        // 2026-12-07 (four steps, in-situ type, survey notes) went with 27 in 37, ILC 13 in 20,
-        // most of the misses ILC read as IDC — step 4's "smooth-edged nests give IDC" fits them.
-        // Withdrawn until a test on the same slides shows otherwise.
+        // A/B of 2026-12-08, the same 16 slides read at once by both prompts: a6cee69400 right 8,
+        // IDC/ILC swapped 8 (all eight hard slides); f3ad4ab691 right 10, swapped 4, SUSP 1, void 1.
+        // The live prompt is the one that swapped fewer, with its four-step type rule.
         $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));
-        $this->assertSame('a6cee69400', app(\App\Services\V2DiagnoseRunner::class)->promptVersion());
-        $this->assertStringContainsString('Before giving ILC, zoom into at least three separate areas', $tpl);
-        foreach (['four steps', 'give IDC even with few or no lumens', 'in-situ component usually shares',
-                  'not by its outline'] as $withdrawn) {
-            $this->assertStringNotContainsString($withdrawn, $tpl);
-        }
+        $this->assertSame('f3ad4ab691', app(\App\Services\V2DiagnoseRunner::class)->promptVersion());
+        $this->assertStringContainsString('Decide the type on zoom images, never on views', $tpl);
+        $this->assertStringContainsString('true lumens in N of M invasive zoom areas', $tpl);
+        // The nest rule flipped IDC to ILC in both readings (#207, #209) and stays withdrawn.
+        $this->assertStringNotContainsString('not by its outline', $tpl);
     }
 }
