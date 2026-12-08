@@ -70,7 +70,12 @@ class V2DiagnoseController extends Controller
         // the outcome filter picks ids here and the page queries those.
         // Demo portal runs are outside visitors' slides with no recorded
         // diagnosis: they are not part of this page's results or its tally.
-        $outcomes = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
+        // Comparison runs (options set: a prompt variant, the type check left out) are
+        // experiments on chosen, often the hardest, slides: not the platform's results,
+        // so they stay out of the list and its tally (2026-12-08: an A/B on the eight
+        // hardest slides put seven "wrong" on this page).
+        $ordinary = fn ($q) => $q->where('origin', '!=', 'portal')->whereNull('options');
+        $outcomes = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
             ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory'])   // the verdict reads both
             ->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
         $tally = ['correct' => 0, 'partial' => 0, 'completed' => 0, 'wrong' => 0, 'review' => 0];
@@ -90,7 +95,7 @@ class V2DiagnoseController extends Controller
 
         $out = (string) $request->input('r_out') ?: null;
         $f['out'] = $out;
-        $runs = V2Diagnosis::with($withTruth)->where('origin', '!=', 'portal')->when($any, $filtered)
+        $runs = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
             ->when($out, fn ($q) => $q->whereIn('id', $outcomes->filter(fn ($o) => $o === $out)->keys()->all() ?: [0]))
             ->latest('id')->paginate(25)->withQueryString()->fragment('results');
 

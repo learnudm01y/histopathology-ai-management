@@ -1388,6 +1388,10 @@ class V2DiagnoseTest extends TestCase
         $this->assertSame('f3ad4ab691', $runner->promptVersion($run));
         $this->assertStringContainsString('four steps', $runner->buildPrompt($run));
         $this->assertSame($live, $runner->promptVersion());                       // the live prompt is untouched
+        // An experiment is not the platform's result: it stays out of the list and its tally.
+        $run->update(['status' => 'completed', 'diagnosis_code' => 'IDC', 'diagnosis' => 'IDC — x']);
+        $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
+            ->assertDontSee(route('admin.v2-diagnose.show', $run), false);
 
         // Only a file inside resources/prompts can be a variant.
         $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => (string) $s->id,
