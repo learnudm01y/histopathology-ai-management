@@ -119,7 +119,7 @@ class RunV2Diagnosis implements ShouldQueue
 
             $prompt = $runner->buildPrompt($run);
             file_put_contents($runner->runDir($run) . '/prompt.md', $prompt);
-            file_put_contents($runner->runDir($run) . '/prompt_version', $runner->promptVersion());
+            file_put_contents($runner->runDir($run) . '/prompt_version', $runner->promptVersion($run));
             // A run queued for a model comparison keeps the model it was given.
             $run->update(['prompt' => $prompt, 'claude_model' => $run->claude_model ?: config('v2_diagnose.claude.model')]);
             $run->stage('analysing', "Sending {$run->patches} tiles to the AI analysis model.");
@@ -166,7 +166,8 @@ class RunV2Diagnosis implements ShouldQueue
             // A breast carcinoma's type is read a second time, independently,
             // while the slide is still here; it counts only if both agree.
             $typeCheck = null;
-            if ($runner->needsTypeCheck($final['diagnosis_code'] ?? null)) {
+            // A run queued to compare first readings may leave the check out (options.type_check).
+            if (($run->options['type_check'] ?? true) && $runner->needsTypeCheck($final['diagnosis_code'] ?? null)) {
                 $run->stage('finalising', 'Checking the tumour type with a second, independent reading of 40x crops.');
                 $runner->mark($run, 'finalising', 'Checking the tumour type with a second, independent reading');
                 try {

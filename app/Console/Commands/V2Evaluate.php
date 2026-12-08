@@ -41,6 +41,8 @@ class V2Evaluate extends Command
         {--samples= : with --queue, these sample ids (comma-separated) instead of a random pick: new runs on slides already run, for a paired comparison}
         {--note= : with --queue, why the batch was run, written into each run\'s stage log}
         {--model= : with --queue, the model these runs use instead of the configured one (a comparison)}
+        {--prompt-file= : with --queue, a prompt variant under resources/prompts these runs are read with (a comparison)}
+        {--no-type-check : with --queue, leave the type check out (a comparison of first readings)}
         {--dry-run : with --queue, list the pick and stop}';
 
     protected $description = 'Score V2 Diagnose on unseen archive slides, or queue a blind batch of them';
@@ -98,9 +100,21 @@ class V2Evaluate extends Command
             return self::SUCCESS;
         }
 
+        $options = array_filter(['prompt_file' => $this->option('prompt-file') ?: null,
+                                 'type_check' => $this->option('no-type-check') ? false : null], fn ($v) => $v !== null);
+        if (isset($options['prompt_file'])) {
+            try {
+                $this->line('prompt variant ' . $options['prompt_file'] . ' · version '
+                    . $runner->promptVersion(new V2Diagnosis(['options' => $options])));
+            } catch (\RuntimeException $e) {
+                $this->error($e->getMessage());
+                return self::FAILURE;
+            }
+        }
         foreach ($picked as $s) {
             $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => $s->organ?->name,
-                'stain' => $s->stain?->name, 'status' => 'queued', 'claude_model' => $this->option('model') ?: null]);
+                'stain' => $s->stain?->name, 'status' => 'queued', 'claude_model' => $this->option('model') ?: null,
+                'options' => $options ?: null]);
             $run->stage('queued', 'Queued — blind evaluation batch ('
                 . ($this->option('samples') !== null ? 'chosen slides' : 'seed ' . $seed) . ')'
                 . ($this->option('note') ? ': ' . $this->option('note') : '') . '.');

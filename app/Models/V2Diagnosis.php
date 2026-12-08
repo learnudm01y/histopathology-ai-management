@@ -23,7 +23,7 @@ class V2Diagnosis extends Model
         'scale_l0', 'patches', 'run_dir',
         'claude_model', 'claude_session_id', 'prompt', 'raw_output', 'cost_usd',
         'duration_ms', 'num_turns', 'usage',
-        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'confirmatory', 'error',
+        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'confirmatory', 'options', 'error',
         'started_at', 'finished_at',
     ];
 
@@ -33,6 +33,7 @@ class V2Diagnosis extends Model
         'warnings'    => 'array',
         'type_check'  => 'array',
         'confirmatory' => 'array',
+        'options'     => 'array',
         'sam_refined' => 'boolean',
         'base_mpp'    => 'float',
         'target_mpp'  => 'float',

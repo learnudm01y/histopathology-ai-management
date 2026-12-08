@@ -45,7 +45,8 @@ class DemoPortalApiTest extends TestCase
                   '2026_09_28_000001_add_diagnosis_code_to_v2_diagnoses_table',
                   '2026_12_07_000001_add_origin_to_v2_diagnoses_table',
                   '2026_12_07_000002_add_type_check_to_v2_diagnoses_table',
-                  '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table',
+                  '2026_12_08_000002_add_options_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
         DB::table('organs')->insert(['name' => 'Breast', 'is_active' => true]);

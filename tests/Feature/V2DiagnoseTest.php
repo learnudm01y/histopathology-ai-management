@@ -68,7 +68,8 @@ class V2DiagnoseTest extends TestCase
                   '2026_09_28_000001_add_diagnosis_code_to_v2_diagnoses_table',
                   '2026_12_07_000001_add_origin_to_v2_diagnoses_table',
                   '2026_12_07_000002_add_type_check_to_v2_diagnoses_table',
-                  '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table',
+                  '2026_12_08_000002_add_options_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
 
@@ -1369,6 +1370,30 @@ class V2DiagnoseTest extends TestCase
         // Current files are left alone: the command can be run again at no cost.
         $this->artisan('v2:viewer-files', ['ids' => [$run->id]])->expectsOutputToContain('0 of 1 runs built');
         $this->assertSame(1, $exports);
+    }
+
+    public function test_a_comparison_run_is_read_with_its_own_prompt_variant(): void
+    {
+        Queue::fake();
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $live = $runner->promptVersion();
+        $breast = \App\Models\Organ::forceCreate(['name' => 'Breast']);
+        $s = Sample::forceCreate(['entity_submitter_id' => 'TCGA-XX-0001', 'organ_id' => $breast->id,
+            'storage_status' => 'available', 'wsi_remote_path' => 'a.svs']);
+
+        $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => (string) $s->id,
+            '--prompt-file' => 'experiments/v2_diagnose_f3ad4ab691.md', '--no-type-check' => true])->assertSuccessful();
+        $run = V2Diagnosis::latest('id')->first();
+        $this->assertSame(['prompt_file' => 'experiments/v2_diagnose_f3ad4ab691.md', 'type_check' => false], $run->options);
+        $this->assertSame('f3ad4ab691', $runner->promptVersion($run));
+        $this->assertStringContainsString('four steps', $runner->buildPrompt($run));
+        $this->assertSame($live, $runner->promptVersion());                       // the live prompt is untouched
+
+        // Only a file inside resources/prompts can be a variant.
+        $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => (string) $s->id,
+            '--prompt-file' => '../../.env'])->assertFailed();
+        $this->expectException(\RuntimeException::class);
+        $runner->promptVersion(new V2Diagnosis(['options' => ['prompt_file' => '../views/x.md']]));
     }
 
     public function test_the_diagnosis_prompt_is_the_version_that_typed_breast_carcinoma_best(): void

@@ -512,14 +512,33 @@ class V2DiagnoseRunner
      * accuracy can be counted per version and a rule change is measured on
      * the runs made after it.
      */
-    public function promptVersion(): string
+    /**
+     * The prompt template a run is read with: the live one, or — for a run
+     * queued to compare prompts — a variant kept under resources/prompts
+     * (options.prompt_file). Nothing outside that folder is read.
+     */
+    public function promptFile(?V2Diagnosis $run = null): string
     {
-        return substr((string) sha1_file(resource_path('prompts/v2_diagnose.md')), 0, 10);
+        $file = $run?->options['prompt_file'] ?? null;
+        if (! $file) {
+            return resource_path('prompts/v2_diagnose.md');
+        }
+        $root = realpath(resource_path('prompts'));
+        $path = realpath(resource_path('prompts/' . $file));
+        if (! $root || ! $path || ! str_starts_with($path, $root . DIRECTORY_SEPARATOR) || ! str_ends_with($path, '.md')) {
+            throw new \RuntimeException("Unknown prompt variant: {$file}");
+        }
+        return $path;
+    }
+
+    public function promptVersion(?V2Diagnosis $run = null): string
+    {
+        return substr((string) sha1_file($this->promptFile($run)), 0, 10);
     }
 
     public function buildPrompt(V2Diagnosis $run): string
     {
-        $tpl = (string) file_get_contents(resource_path('prompts/v2_diagnose.md'));
+        $tpl = (string) file_get_contents($this->promptFile($run));
         $mpp = (float) ($run->target_mpp ?: config('v2_diagnose.tiling.target_mpp'));
         $px = (int) ($run->patch_size ?: config('v2_diagnose.tiling.patch_size'));
         $unknown = 'not provided';
