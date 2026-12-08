@@ -468,6 +468,7 @@
       <span class="v2-match partial" title="The AI found the disease but left the final answer open, and named the test that settles it.">≈ {{ $tally['partial'] }} partial</span>
       @if($tally['completed'])<span class="v2-match completed" title="Partial answers whose confirmatory test has been entered: the test gave the final diagnosis, as recorded.">✔ {{ $tally['completed'] }} completed by a test</span>@endif
       <span class="v2-match wrong">✗ {{ $tally['wrong'] }} wrong</span>
+      @if($wrongInside)<span class="v2-match wrong" title="First readings whose answer was wrong against the recorded diagnosis, but which the type check, a test or a label review left as partial, completed or under review. Counted here so that no error disappears.">✗ {{ $tally['wrong'] + $wrongInside }} first readings wrong in all ({{ $wrongInside }} of them inside partial, completed or review)</span>@endif
       @if($tally['review'])<span class="v2-match review" title="The slide's tissue contradicts its recorded diagnosis; a pathologist decides. Not counted.">⚑ {{ $tally['review'] }} label under review</span>@endif
       <span>· {{ round($tally['correct'] / $scored * 100) }}% fully correct by the AI @if($tally['completed']) · {{ round(($tally['correct'] + $tally['completed']) / $scored * 100) }}% settled with the tests @endif</span>
     </div>

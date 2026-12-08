@@ -70,14 +70,16 @@ class V2DiagnoseController extends Controller
         // the outcome filter picks ids here and the page queries those.
         // Demo portal runs are outside visitors' slides with no recorded
         // diagnosis: they are not part of this page's results or its tally.
-        // Comparison runs (options set: a prompt variant, the type check left out) are
-        // experiments on chosen, often the hardest, slides: not the platform's results,
-        // so they stay out of the list and its tally (2026-12-08: an A/B on the eight
-        // hardest slides put seven "wrong" on this page).
-        $ordinary = fn ($q) => $q->where('origin', '!=', 'portal')->whereNull('options');
-        $outcomes = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
-            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory'])   // the verdict reads both
-            ->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
+        // Every reading is listed and counted, comparison runs included: an error is
+        // never taken off this page. A comparison run is labelled as one in its row.
+        $ordinary = fn ($q) => $q->where('origin', '!=', 'portal');
+        $scoredRuns = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
+            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory']);   // the verdict reads both
+        $outcomes = $scoredRuns->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
+        // Wrong first readings that the type check or a test left as partial, completed
+        // or under review: counted so that none of them disappears into those totals.
+        $wrongInside = $scoredRuns->filter(fn ($r) => in_array($outcomes[$r->id], ['partial', 'completed', 'review'], true)
+            && $r->firstReadingResult() === 'wrong')->count();
         $tally = ['correct' => 0, 'partial' => 0, 'completed' => 0, 'wrong' => 0, 'review' => 0];
         foreach ($outcomes as $o) {
             if (isset($tally[$o])) {
@@ -128,6 +130,7 @@ class V2DiagnoseController extends Controller
             'live'    => $runs->getCollection()->filter->isRunning()
                 ->mapWithKeys(fn ($r) => [$r->id => $this->runner->brief($r)])->all(),
             'tally'   => $tally,
+            'wrongInside' => $wrongInside,
             'rf'      => $f,
             'rfOptions' => $this->resultFilterOptions($f) + ['outs' => $outOptions],
             'archive' => $archive,

@@ -1264,7 +1264,9 @@ class V2DiagnoseTest extends TestCase
         $this->assertSame(['ILC', 'E-cadherin negative', 'Tester'], [$open->finalDiagnosis()['code'],
             $open->finalDiagnosis()['basis'], $open->confirmatory['by']]);
         $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
-            ->assertSee('1 completed by a test')->assertSee('Final:')->assertSee('settled with the tests');
+            ->assertSee('1 completed by a test')->assertSee('Final:')->assertSee('settled with the tests')
+            // Its first reading was IDC on an ILC slide: still counted as a wrong first reading.
+            ->assertSee('1 first readings wrong in all (1 of them inside partial, completed or review)');
         $this->actingAs($this->user)->get("/admin/v2-diagnose/{$open->id}")->assertSee('Final diagnosis: ILC');
 
         // A result that is not the recorded diagnosis settles nothing against it.
@@ -1388,10 +1390,11 @@ class V2DiagnoseTest extends TestCase
         $this->assertSame('f3ad4ab691', $runner->promptVersion($run));
         $this->assertStringContainsString('four steps', $runner->buildPrompt($run));
         $this->assertSame($live, $runner->promptVersion());                       // the live prompt is untouched
-        // An experiment is not the platform's result: it stays out of the list and its tally.
+        // An experiment's run is listed and counted like any other, labelled as one: no error leaves the page.
         $run->update(['status' => 'completed', 'diagnosis_code' => 'IDC', 'diagnosis' => 'IDC — x']);
         $this->actingAs($this->user)->get('/admin/v2-diagnose')->assertOk()
-            ->assertDontSee(route('admin.v2-diagnose.show', $run), false);
+            ->assertSee(route('admin.v2-diagnose.show', $run), false)
+            ->assertSee('comparison run · prompt v2_diagnose_f3ad4ab691 · no type check');
 
         // Only a file inside resources/prompts can be a variant.
         $this->artisan('v2:evaluate', ['--queue' => true, '--samples' => (string) $s->id,

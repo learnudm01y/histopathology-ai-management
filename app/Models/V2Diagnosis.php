@@ -156,6 +156,20 @@ class V2Diagnosis extends Model
         return ['result' => $result, 'truth' => $truth, 'reason' => $reason];
     }
 
+    /**
+     * The AI's own answer against the recorded class, before the type check or
+     * any test: what the first reading got right or wrong, never hidden by what
+     * came after it. Null when there is nothing to compare.
+     */
+    public function firstReadingResult(): ?string
+    {
+        $truth = $this->recordedClass();
+        if (! $truth || $this->status !== 'completed' || ! $this->diagnosis_code) {
+            return null;
+        }
+        return $this->judge($truth, strtoupper($this->diagnosis_code))[0];
+    }
+
     /** A code against the recorded class: [correct|partial|wrong, why]. */
     private function judge(string $truth, string $code): array
     {

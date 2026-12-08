@@ -28,6 +28,10 @@
     <div class="v2-id" title="{{ $slide }}">{{ $slide }}</div>
     <div class="v2-sub">sample #{{ $r->sample_id }} · {{ $r->organ }}{{ $r->stain ? ' · '.$r->stain : '' }}</div>
     @if($who)<div class="v2-sub">{{ $who }}</div>@endif
+    @if(! empty($r->options))
+      {{-- An experiment's run: listed and counted like any other, never hidden. --}}
+      <div class="v2-sub" style="color:#6b4e0e">⚗ comparison run · prompt {{ isset($r->options['prompt_file']) ? basename($r->options['prompt_file'], '.md') : 'live' }}{{ ($r->options['type_check'] ?? true) ? '' : ' · no type check' }}</div>
+    @endif
   </td>
   <td class="v2-c-dx">
     @if($r->diagnosis)
