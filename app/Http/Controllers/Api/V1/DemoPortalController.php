@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\DemoPortal\DemoAnalyses;
+use App\Services\DemoPortal\ModelCContract;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -15,10 +16,20 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Responses are { "data": … } or { "error": { "code", "message" } }. Error
  * messages are fixed text: nothing from a run's own log reaches the portal.
+ * /capabilities is the exception: the contract itself, unwrapped, in the
+ * shape docs/portal/MODEL_C_CONTRACT.md fixes.
  */
 class DemoPortalController extends Controller
 {
-    public function __construct(private readonly DemoAnalyses $analyses) {}
+    public function __construct(private readonly DemoAnalyses $analyses,
+                                private readonly ModelCContract $contract) {}
+
+    /** Model C's capability contract (config/model_c_contract.php, docs/portal/MODEL_C_CONTRACT.md). */
+    public function capabilities(): JsonResponse
+    {
+        return response()->json($this->contract->capabilities())
+            ->header('Cache-Control', 'private, max-age=300');
+    }
 
     public function health(): JsonResponse
     {

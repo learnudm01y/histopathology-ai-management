@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Route;
 | Demo portal (config demo_portal.token; also accepted on health + taxonomy)
 |--------------------------------------------------------------------------
 |   GET  /api/v1/demo/health
+|   GET  /api/v1/demo-portal/capabilities           – Model C contract (also /api/v1/demo/capabilities)
 |   POST /api/v1/demo/analyses                      – start (idempotent on reference)
 |   GET  /api/v1/demo/analyses/{ref}[/result|/files/{name}]
 */
@@ -67,6 +68,7 @@ Route::prefix('v1/demo')
     ->group(function () {
         $ref = '[A-Za-z0-9_-]{1,64}';
         Route::get('/health', [DemoPortalController::class, 'health'])->name('api.demo.health');
+        Route::get('/capabilities', [DemoPortalController::class, 'capabilities'])->name('api.demo.capabilities');
         Route::post('/analyses', [DemoPortalController::class, 'store'])->name('api.demo.analyses.store');
         Route::get('/analyses/{reference}', [DemoPortalController::class, 'show'])
             ->where('reference', $ref)->name('api.demo.analyses.show');
@@ -75,6 +77,11 @@ Route::prefix('v1/demo')
         Route::get('/analyses/{reference}/files/{name}', [DemoPortalController::class, 'file'])
             ->where(['reference' => $ref, 'name' => '[a-z0-9.-]{1,32}'])->name('api.demo.analyses.file');
     });
+
+// Model C's capability contract at the path the portal contract names
+// (docs/portal/MODEL_C_CONTRACT.md); the same handler as /v1/demo/capabilities.
+Route::get('/v1/demo-portal/capabilities', [DemoPortalController::class, 'capabilities'])
+    ->middleware('verify.demo_portal')->name('api.demo-portal.capabilities');
 
 Route::prefix('v1')
     ->middleware('verify.server.api_key')

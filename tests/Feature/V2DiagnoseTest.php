@@ -1624,4 +1624,29 @@ class V2DiagnoseTest extends TestCase
                 file_get_contents($f->getPathname()), $f->getFilename());
         }
     }
+
+    public function test_the_system_version_is_read_from_the_git_checkout(): void
+    {
+        $root = storage_path('framework/testing/gitcheck');
+        File::deleteDirectory($root);
+        $sha = str_repeat('ab12', 10);
+        // A worktree: .git is a file pointing at its own git dir, refs live in the common dir.
+        File::ensureDirectoryExists("{$root}/main/.git/worktrees/wt");
+        File::ensureDirectoryExists("{$root}/wt");
+        file_put_contents("{$root}/wt/.git", "gitdir: {$root}/main/.git/worktrees/wt\n");
+        file_put_contents("{$root}/main/.git/worktrees/wt/HEAD", "ref: refs/heads/nasr/server\n");
+        file_put_contents("{$root}/main/.git/worktrees/wt/commondir", "../..\n");
+        file_put_contents("{$root}/main/.git/packed-refs", "# pack-refs\n{$sha} refs/heads/nasr/server\n");
+        try {
+            $this->assertSame(substr($sha, 0, 12), \App\Services\DemoPortal\ModelCContract::gitHead("{$root}/wt"));
+            File::ensureDirectoryExists("{$root}/main/.git/refs/heads/nasr");
+            file_put_contents("{$root}/main/.git/refs/heads/nasr/server", str_repeat('cd34', 10) . "\n");
+            $this->assertSame('cd34cd34cd34', \App\Services\DemoPortal\ModelCContract::gitHead("{$root}/wt"));
+            $this->assertNull(\App\Services\DemoPortal\ModelCContract::gitHead("{$root}/nowhere"));
+        } finally {
+            File::deleteDirectory($root);
+        }
+        config(['model_c_contract.system_version' => 'release-42']);
+        $this->assertSame('release-42', app(\App\Services\DemoPortal\ModelCContract::class)->systemVersion());
+    }
 }

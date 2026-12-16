@@ -234,4 +234,65 @@ class DemoPortalApiTest extends TestCase
         $this->api()->get('/api/v1/demo/analyses/DM-1/files/export.json')->assertStatus(404);
         $this->api()->get('/api/v1/demo/analyses/DM-1/files/final.json')->assertStatus(404);
     }
+
+    // ── The Model C contract (docs/portal/MODEL_C_CONTRACT.md) ──────────
+
+    public function test_the_capability_contract_is_served_in_the_shared_shape(): void
+    {
+        $this->getJson('/api/v1/demo-portal/capabilities')->assertStatus(401);
+        $this->withHeader('Authorization', 'Bearer gpu-key')->getJson('/api/v1/demo-portal/capabilities')->assertStatus(401);
+
+        $doc = $this->api()->getJson('/api/v1/demo-portal/capabilities')->assertOk()->json();
+        // The same document at the demo API's own prefix.
+        $this->assertSame(array_keys($doc), array_keys($this->api()->getJson('/api/v1/demo/capabilities')->assertOk()->json()));
+
+        $this->assertSame(['contract_version', 'generated_at', 'engine', 'organs', 'open_questions'], array_keys($doc));
+        $this->assertSame('2026-12-16.1', $doc['contract_version']);
+        $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $doc['generated_at']);
+        $this->assertSame(['code', 'display_name', 'engine_version', 'system_version'], array_keys($doc['engine']));
+        $this->assertSame(['model_c', 'Model C'], [$doc['engine']['code'], $doc['engine']['display_name']]);
+        $this->assertNotSame('', $doc['engine']['system_version']);
+
+        $organs = collect($doc['organs'])->keyBy('routing_key');
+        foreach ($doc['organs'] as $o) {
+            $this->assertSame(['routing_key', 'catalog_codes', 'display_name', 'supported', 'unsupported_reason',
+                               'stains', 'outputs', 'model_version'], array_keys($o));
+            foreach ($o['outputs'] as $x) {
+                $this->assertSame(['code', 'display_name', 'category'], array_keys($x));
+                $this->assertContains($x['category'], ['malignant', 'benign', 'normal', 'other']);
+            }
+            $this->assertSame($o['supported'], $o['unsupported_reason'] === null);
+        }
+        $this->assertSame(['breast', 'lung', 'prostate', 'brain', 'colon'], $organs->keys()->all());
+        $this->assertTrue($organs['breast']['supported']);
+        $this->assertSame(['H&E'], $organs['breast']['stains']);
+        $this->assertContains('ILC', array_column($organs['breast']['outputs'], 'code'));
+        // Colon is in the portal catalog but was never run here, and it is not merged with Bowel.
+        $this->assertFalse($organs['colon']['supported']);
+        $this->assertSame(['colon'], $organs['colon']['catalog_codes']);
+        $this->assertSame([], $organs['colon']['outputs']);
+        $this->assertFalse($organs->flatMap(fn ($o) => $o['catalog_codes'])->contains('bowel'));
+        $this->assertNotEmpty($doc['open_questions']);
+
+        // The provider never shows, not even in the engine version.
+        $this->assertDoesNotMatchRegularExpression('/claude|anthropic|opus|sonnet/i', json_encode($doc));
+    }
+
+    public function test_every_code_the_engine_is_told_to_give_is_in_the_contract(): void
+    {
+        // The diagnosis_code rule of the live prompt names each organ's codes; the
+        // contract must list every one, so an answer is never outside its organ's outputs.
+        $tpl = file_get_contents(resource_path('prompts/v2_diagnose.md'));
+        $this->assertSame(1, preg_match('/^- `diagnosis_code` is the standard abbreviation.*$/m', $tpl, $line));
+        $contract = app(\App\Services\DemoPortal\ModelCContract::class);
+        foreach (['Breast', 'Brain', 'Lung', 'Prostate'] as $organ) {
+            $this->assertSame(1, preg_match("/{$organ}: (.*?) (?:Breast|Brain|Lung|Prostate|Other organs):/", $line[0], $m), $organ);
+            preg_match_all('/(?:^|, )([A-Z]{2,6})\b/', $m[1], $codes);
+            $this->assertNotEmpty($codes[1], $organ);
+            $listed = array_column($contract->organ($organ)['outputs'], 'code');
+            foreach ([...$codes[1], 'BENIGN', 'NORMAL', 'NONDX'] as $code) {
+                $this->assertContains($code, $listed, "{$organ}: {$code} is not in the contract");
+            }
+        }
+    }
 }
