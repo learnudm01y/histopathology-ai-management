@@ -506,31 +506,39 @@ class V2DiagnoseRunner
         throw new \RuntimeException('Could not place ' . basename($from) . ' for the run.');
     }
 
+    /** The live diagnosis prompt, relative to resources/prompts. */
+    public const LIVE_PROMPT = 'v2_diagnose.md';
+
+    /**
+     * The prompt template a run is read with: the live one, or — for a run
+     * queued to compare prompts — a variant (options.prompt_file). A variant
+     * is the live file by name or an .md file directly in
+     * resources/prompts/experiments/, named "experiments/<file>.md"; nothing
+     * else is read. Notes about real cases and their answers
+     * (docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md) are kept out of
+     * resources/prompts altogether, so they can never be sent as a prompt.
+     */
+    public function promptFile(?V2Diagnosis $run = null): string
+    {
+        $file = $run?->options['prompt_file'] ?? null;
+        if (! $file || $file === self::LIVE_PROMPT) {
+            return resource_path('prompts/' . self::LIVE_PROMPT);
+        }
+        $root = realpath(resource_path('prompts/experiments'));
+        $path = preg_match('#^experiments/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$#', (string) $file)
+            ? realpath(resource_path('prompts/' . $file)) : false;
+        if (! $root || ! $path || dirname($path) !== $root || ! is_file($path)) {
+            throw new \RuntimeException("Unknown prompt variant: {$file}");
+        }
+        return $path;
+    }
+
     /**
      * Which version of the instructions a run was given: the first 10 hex of
      * the template's sha1. Written into each run folder (prompt_version), so
      * accuracy can be counted per version and a rule change is measured on
      * the runs made after it.
      */
-    /**
-     * The prompt template a run is read with: the live one, or — for a run
-     * queued to compare prompts — a variant kept under resources/prompts
-     * (options.prompt_file). Nothing outside that folder is read.
-     */
-    public function promptFile(?V2Diagnosis $run = null): string
-    {
-        $file = $run?->options['prompt_file'] ?? null;
-        if (! $file) {
-            return resource_path('prompts/v2_diagnose.md');
-        }
-        $root = realpath(resource_path('prompts'));
-        $path = realpath(resource_path('prompts/' . $file));
-        if (! $root || ! $path || ! str_starts_with($path, $root . DIRECTORY_SEPARATOR) || ! str_ends_with($path, '.md')) {
-            throw new \RuntimeException("Unknown prompt variant: {$file}");
-        }
-        return $path;
-    }
-
     public function promptVersion(?V2Diagnosis $run = null): string
     {
         return substr((string) sha1_file($this->promptFile($run)), 0, 10);

@@ -129,7 +129,7 @@ return [
     // type counts as confirmed only when both agree; otherwise the run says the
     // type is not confirmed and needs E-cadherin. Of the six ILC slides answered
     // IDC by 2026-12-07, every one was answered from images read early in a long
-    // session, or from a duct's lumen (V2_DIAGNOSE_LESSONS.md).
+    // session, or from a duct's lumen (docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md).
     'type_check' => [
         'enabled'        => (bool) env('V2_TYPE_CHECK', true),
         // Independent readers, and the places of the tumour dealt out between them
@@ -151,7 +151,7 @@ return [
     // evidence. Their runs show as "under review", counted neither right nor
     // wrong, until a pathologist settles the slide; then remove the entry.
     // Never add a slide here to improve a score: only with evidence from the
-    // slide itself, written down in V2_DIAGNOSE_LESSONS.md.
+    // slide itself, written down in docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md.
     'label_review' => [
         1609 => 'TCGA-75-5122 DX1: every tile is an eosinophil-rich histiocytic and lymphoid infiltrate '
               . '(likely smoking-related Langerhans cell histiocytosis) with no recognisable adenocarcinoma; '
@@ -162,7 +162,7 @@ return [
     ],
 
     // Slides whose errors were studied to write the rules in the prompt
-    // (resources/prompts/V2_DIAGNOSE_LESSONS.md). A correct answer on them is expected,
+    // (docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md). A correct answer on them is expected,
     // not evidence, so the report counts them apart from unseen slides.
     // Add a slide here whenever a rule is written from it.
     'tuning_samples' => [

@@ -41,7 +41,7 @@ class V2Evaluate extends Command
         {--samples= : with --queue, these sample ids (comma-separated) instead of a random pick: new runs on slides already run, for a paired comparison}
         {--note= : with --queue, why the batch was run, written into each run\'s stage log}
         {--model= : with --queue, the model these runs use instead of the configured one (a comparison)}
-        {--prompt-file= : with --queue, a prompt variant under resources/prompts these runs are read with (a comparison)}
+        {--prompt-file= : with --queue, a prompt variant these runs are read with (a comparison): experiments/<file>.md under resources/prompts}
         {--no-type-check : with --queue, leave the type check out (a comparison of first readings)}
         {--dry-run : with --queue, list the pick and stop}';
 

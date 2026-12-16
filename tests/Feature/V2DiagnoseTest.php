@@ -1415,4 +1415,32 @@ class V2DiagnoseTest extends TestCase
         // The nest rule flipped IDC to ILC in both readings (#207, #209) and stays withdrawn.
         $this->assertStringNotContainsString('not by its outline', $tpl);
     }
+
+    public function test_only_the_live_prompt_and_files_in_experiments_can_be_prompts(): void
+    {
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $as = fn (string $file) => $runner->promptFile(new V2Diagnosis(['options' => ['prompt_file' => $file]]));
+
+        $this->assertSame(realpath(resource_path('prompts/v2_diagnose.md')), realpath($as('v2_diagnose.md')));
+        $this->assertSame(realpath(resource_path('prompts/experiments/v2_diagnose_f3ad4ab691.md')),
+            $as('experiments/v2_diagnose_f3ad4ab691.md'));
+        foreach (['V2_DIAGNOSE_LESSONS.md', 'v2_type_check.md', 'experiments/../v2_type_check.md', 'experiments/missing.md',
+                  'experiments/sub/x.md', '../../docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md', '/etc/passwd', 'experiments/x.txt'] as $bad) {
+            try {
+                $as($bad);
+                $this->fail("{$bad} was accepted as a prompt");
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('Unknown prompt variant', $e->getMessage());
+            }
+        }
+
+        // The notes on real cases and their answers live outside the prompts folder,
+        // and nothing left in it names a real slide or run.
+        $this->assertFileDoesNotExist(resource_path('prompts/V2_DIAGNOSE_LESSONS.md'));
+        $this->assertFileExists(base_path('docs/v2-diagnose/V2_DIAGNOSE_LESSONS.md'));
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(resource_path('prompts'), \FilesystemIterator::SKIP_DOTS)) as $f) {
+            $this->assertDoesNotMatchRegularExpression('/TCGA-[A-Z0-9]{2}-[A-Z0-9]{4}|BRACS_\d+|run #\d+/i',
+                file_get_contents($f->getPathname()), $f->getFilename());
+        }
+    }
 }
