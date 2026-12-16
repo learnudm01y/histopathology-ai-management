@@ -70,7 +70,8 @@ class V2DiagnoseTest extends TestCase
                   '2026_12_07_000002_add_type_check_to_v2_diagnoses_table',
                   '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table',
                   '2026_12_08_000002_add_options_to_v2_diagnoses_table',
-                  '2026_12_16_200001_add_portal_result_fields_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_16_200001_add_portal_result_fields_to_v2_diagnoses_table',
+                  '2026_12_16_230001_add_engine_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
 
@@ -1728,5 +1729,147 @@ class V2DiagnoseTest extends TestCase
         }
         config(['model_c_contract.system_version' => 'release-42']);
         $this->assertSame('release-42', app(\App\Services\DemoPortal\ModelCContract::class)->systemVersion());
+    }
+
+    // ── Diagnostic 3: the same portal, read by Codex ─────────────────────
+
+    public function test_diagnostic_3_is_the_same_portal_with_codex_runs_only(): void
+    {
+        $s = $this->sample();
+        $claude = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed']);
+        $codex = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'completed', 'engine' => 'codex']);
+
+        $this->actingAs($this->user)->get('/admin/v3-diagnose')->assertOk()
+            ->assertSee('Run Diagnostic 3')
+            ->assertSee(route('admin.v3-diagnose.show', $codex), false)
+            ->assertDontSee(route('admin.v2-diagnose.show', $claude), false)
+            ->assertDontSee(route('admin.v3-diagnose.show', $claude), false);
+        $this->get('/admin/v2-diagnose')->assertOk()
+            ->assertSee(route('admin.v2-diagnose.show', $claude), false)
+            ->assertDontSee(route('admin.v2-diagnose.show', $codex), false);
+
+        // A run's page is its own portal's, whichever address opened it.
+        $this->get("/admin/v2-diagnose/{$codex->id}")->assertOk()
+            ->assertSee('Diagnostic 3 #' . $codex->id)->assertSee("v3-diagnose\\/{$codex->id}\\/status", false)
+            ->assertDontSee("v2-diagnose\\/{$codex->id}\\/status", false);
+    }
+
+    public function test_a_diagnostic_3_run_is_recorded_as_codex_on_its_own_queue(): void
+    {
+        Queue::fake();
+        $s = $this->sample();
+
+        $res = $this->actingAs($this->user)->post('/admin/v3-diagnose', [
+            'source' => 'existing', 'sample_id' => $s->id, 'organ' => 'Breast', 'stain' => 'H&E',
+        ]);
+
+        $run = V2Diagnosis::sole();
+        $res->assertRedirect("/admin/v3-diagnose/{$run->id}");
+        $this->assertSame('codex', $run->engine);
+        $this->assertTrue($run->isCodex());
+        Queue::assertPushed(RunV2Diagnosis::class, fn ($j) => $j->runId === $run->id
+            && $j->connection === 'database_long' && $j->queue === 'v3');
+    }
+
+    public function test_codex_items_are_audited_as_the_tool_calls_they_are(): void
+    {
+        $R = \App\Services\V2DiagnoseRunner::class;
+        $this->assertSame("python3 tools/v2_tools.py show . P007",
+            $R::unwrapShell("/bin/bash -lc 'python3 tools/v2_tools.py show . P007'"));
+        $this->assertSame("cat manifest.json", $R::unwrapShell('bash -lc "cat manifest.json"'));
+        $this->assertSame([['Bash', ['command' => 'ls view'], 'i1']],
+            $R::codexToolCalls(['id' => 'i1', 'type' => 'command_execution', 'command' => "/bin/bash -lc 'ls view'"]));
+        $this->assertSame([['Write', ['file_path' => 'result.json'], 'i2']],
+            $R::codexToolCalls(['id' => 'i2', 'type' => 'file_change', 'changes' => [['path' => 'result.json', 'kind' => 'add']]]));
+        $this->assertSame([['ViewImage', [], 'i3']], $R::codexToolCalls(['id' => 'i3', 'type' => 'tool_call', 'tool' => 'view_image']));
+        $this->assertSame([['WebSearch', [], 'i4']], $R::codexToolCalls(['id' => 'i4', 'type' => 'web_search']));
+        $this->assertSame([], $R::codexToolCalls(['id' => 'i5', 'type' => 'agent_message', 'text' => 'DONE']));
+
+        $runner = app($R);
+        $dir = $this->runs . '/x';
+        // Codex's way of reading text stays allowed inside the folder, and nowhere else.
+        $this->assertNull($runner->toolViolation($dir, 'Bash', ['command' => "sed -n '1,200p' manifest.json"]));
+        $this->assertNull($runner->toolViolation($dir, 'Bash', ['command' => 'rg -n "P007" manifest.json']));
+        $this->assertNull($runner->toolViolation($dir, 'ViewImage', []));
+        $this->assertNotNull($runner->toolViolation($dir, 'Bash', ['command' => "sed -n '1,200p' ../../.env"]));
+        $this->assertNotNull($runner->toolViolation($dir, 'Bash', ['command' => "sed -i 's/a/b/' result.json"]));
+        $this->assertNotNull($runner->toolViolation($dir, 'WebSearch', []));
+        $this->assertNotNull($runner->toolViolation($dir, 'Write', ['file_path' => 'notes.txt']));
+    }
+
+    public function test_a_codex_call_returns_what_a_claude_call_returns(): void
+    {
+        $s = $this->sample();
+        $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'analysing',
+                                    'engine' => 'codex', 'patches' => 32]);
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $dir = $runner->runDir($run);
+        File::ensureDirectoryExists($dir);
+        $runner->installTools($run);
+
+        // A stand-in for the CLI: keeps its prompt and arguments, prints a recorded event stream.
+        $bin = storage_path('framework/testing/fake_codex.sh');
+        $events = implode("\n", [
+            '{"type":"thread.started","thread_id":"0199a000-0000-7000-8000-000000000001"}',
+            '{"type":"turn.started"}',
+            '{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/bash -lc \'cat manifest.json\'","aggregated_output":"{}","exit_code":0,"status":"completed"}}',
+            '{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"view_image"}}',
+            '{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"result.json","kind":"add"}],"status":"completed"}}',
+            '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"DONE"}}',
+            '{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":90,"reasoning_output_tokens":40}}',
+        ]);
+        File::put("{$bin}.jsonl", $events . "\n");
+        File::put($bin, "#!/bin/sh\ncat > \"\$PWD/prompt_seen.txt\"\necho \"\$@\" > \"\$PWD/args_seen.txt\"\ncat '{$bin}.jsonl'\n");
+        chmod($bin, 0755);
+        config(['v2_diagnose.codex.binary' => $bin, 'v2_diagnose.codex.model' => '']);
+
+        $out = $runner->analyse($run, 'Read every contact sheet.');
+
+        $this->assertFalse($out['is_error']);
+        $this->assertSame('DONE', $out['result']);
+        $this->assertSame('0199a000-0000-7000-8000-000000000001', $out['session_id']);
+        $this->assertSame(1200, $out['usage']['input_tokens']);
+        $this->assertSame(800, $out['usage']['cache_read_input_tokens']);
+        $this->assertStringStartsWith('You are running in the Codex CLI', File::get("{$dir}/prompt_seen.txt"));
+        $this->assertStringContainsString('Read every contact sheet.', File::get("{$dir}/prompt_seen.txt"));
+        $args = File::get("{$dir}/args_seen.txt");
+        $this->assertStringContainsString('exec --json', $args);
+        $this->assertStringContainsString('sandbox_mode="workspace-write"', $args);
+        $this->assertStringNotContainsString('--model', $args);
+
+        $calls = array_map(fn ($l) => json_decode($l, true), file("{$dir}/tool_calls.jsonl", FILE_IGNORE_NEW_LINES));
+        $this->assertSame(['Bash', 'ViewImage', 'Write'], array_column($calls, 'tool'));
+        $this->assertSame([null, null, null], array_column($calls, 'violation'));
+        $this->assertSame([], $runner->integrityViolations($run->fresh()));
+
+        // A repair resumes the same Codex session, with the errors and without the preamble.
+        $runner->analyse($run, 'Fix result.json.', $out['session_id']);
+        $this->assertStringContainsString('exec resume', File::get("{$dir}/args_seen.txt"));
+        $this->assertStringContainsString('0199a000-0000-7000-8000-000000000001', File::get("{$dir}/args_seen.txt"));
+        $this->assertSame('Fix result.json.', File::get("{$dir}/prompt_seen.txt"));
+        File::delete([$bin, "{$bin}.jsonl"]);
+    }
+
+    public function test_a_codex_usage_limit_is_reported_as_an_error_ending(): void
+    {
+        [$calls, $result, $outside] = \App\Services\V2DiagnoseRunner::readCodexTypeCheckStream(implode("\n", [
+            '{"type":"thread.started","thread_id":"t"}',
+            '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"{\"type\":\"ILC\",\"confidence\":0.8}"}}',
+        ]));
+        $this->assertSame([], $calls);
+        $this->assertFalse($outside);
+        $this->assertSame('{"type":"ILC","confidence":0.8}', $result['result']);
+
+        [, $result] = \App\Services\V2DiagnoseRunner::readCodexTypeCheckStream(implode("\n", [
+            '{"type":"thread.started","thread_id":"t"}',
+            '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit. Try again later."}}',
+        ]));
+        $this->assertTrue($result['is_error']);
+        $this->assertStringContainsString('hit your usage limit', $result['result']);
+
+        // Any command a type-check reader runs voids it: its images came with the prompt.
+        [, , $outside] = \App\Services\V2DiagnoseRunner::readCodexTypeCheckStream(
+            '{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"ls","status":"completed"}}');
+        $this->assertTrue($outside);
     }
 }

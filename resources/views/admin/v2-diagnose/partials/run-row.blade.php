@@ -13,14 +13,14 @@
 <tr class="v2-r-{{ $v['result'] ?? ($state === 'failed' ? 'failed' : ($state === 'run' ? 'running' : 'none')) }}"
     data-run="{{ $r->id }}"{!! $state === 'run' ? ' data-live' : '' !!}>
   <td class="v2-c-act"><div class="v2-rowbtns">
-    <a href="{{ route('admin.v2-diagnose.show', $r) }}" class="v2-eye" title="Open run #{{ $r->id }}: slide, regions, heatmap"
+    <a href="{{ route($dx['route'] . '.show', $r) }}" class="v2-eye" title="Open run #{{ $r->id }}: slide, regions, heatmap"
        aria-label="Open run #{{ $r->id }}"><i class="mdi mdi-eye-outline"></i></a>
-    <button type="button" class="v2-del" data-del="{{ route('admin.v2-diagnose.destroy', $r) }}" data-id="{{ $r->id }}"
+    <button type="button" class="v2-del" data-del="{{ route($dx['route'] . '.destroy', $r) }}" data-id="{{ $r->id }}"
             data-slide="{{ $slide }}" data-dx="{{ $r->diagnosis }}" data-running="{{ $r->isRunning() ? $r->status : '' }}"
             title="Delete run #{{ $r->id }}" aria-label="Delete run #{{ $r->id }}"><i class="mdi mdi-trash-can-outline"></i></button>
   </div></td>
   <td class="v2-c-run">
-    <a href="{{ route('admin.v2-diagnose.show', $r) }}" class="v2-runno">#{{ $r->id }}</a>
+    <a href="{{ route($dx['route'] . '.show', $r) }}" class="v2-runno">#{{ $r->id }}</a>
     <span class="v2-st {{ $state }}" data-st>{{ str_replace('_', ' ', $r->status) }}</span>
     <div class="v2-sub" title="{{ $r->created_at->format('Y-m-d H:i') }}">{{ $r->created_at->format('d M Y · H:i') }}</div>
   </td>

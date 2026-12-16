@@ -1,6 +1,6 @@
 @extends('admin.layouts.app')
 
-@section('title', 'V2 Diagnose')
+@section('title', $dx['title'])
 
 @section('content')
 <style>
@@ -254,7 +254,7 @@
   .v2-wait{background:#f7f6fa;border-radius:7px;padding:.7rem .85rem;font-size:.85rem;color:#7a7390}
 </style>
 
-<h2 style="margin-bottom:.35rem">V2 Diagnose</h2>
+<h2 style="margin-bottom:.35rem">{{ $dx['title'] }}</h2>
 <p style="color:#6b6480;margin-bottom:1.3rem">
   Clinical context and a slide go in; the AI reads the tiles and answers in coordinates,
   drawn on the live slide. One request, one answer of at most five lines — no chat.
@@ -266,10 +266,10 @@
   <div class="alert alert-danger">@foreach($errors->all() as $e)<div>{{ $e }}</div>@endforeach</div>
 @endif
 
-<form method="POST" action="{{ route('admin.v2-diagnose.store') }}" enctype="multipart/form-data" id="v2form">
+<form method="POST" action="{{ route($dx['route'] . '.store') }}" enctype="multipart/form-data" id="v2form">
   @csrf
   <div class="v2-launch">
-    <div class="v2-hint">Pick a slide and fill in its clinical context to start a new V2 Diagnose analysis.</div>
+    <div class="v2-hint">Pick a slide and fill in its clinical context to start a new {{ $dx['title'] }} analysis.</div>
     <button type="button" class="btn btn-primary" id="openNew">＋ New analysis</button>
   </div>
 
@@ -308,7 +308,7 @@
           </select>
         </div>
       </div>
-      <div class="v2-hint">{{ $archive->sum('n') }} slides whose image is on Drive. Choose an organ to list its slides; those already run through V2 Diagnose are marked.</div>
+      <div class="v2-hint">{{ $archive->sum('n') }} slides whose image is on Drive. Choose an organ to list its slides; those already run through {{ $dx['title'] }} are marked.</div>
 
       <div id="arch" hidden>
         <div class="v2-archbar">
@@ -409,7 +409,7 @@
       output: ROI, heatmap, SAM prompts{{ config('v2_diagnose.sam.checkpoint') ? ' + SAM masks' : '' }}.
     </div>
 
-    <button class="btn btn-primary" id="runBtn" style="margin-top:1rem;width:100%">Run V2 Diagnose</button>
+    <button class="btn btn-primary" id="runBtn" style="margin-top:1rem;width:100%">Run {{ $dx['title'] }}</button>
   </div>
   </div>
   </div>
@@ -458,7 +458,7 @@
         </select>
       </div>
       @if(array_filter($rf))
-        <a href="{{ route('admin.v2-diagnose') }}#results" class="v2-rclear">Clear filter</a>
+        <a href="{{ route($dx['route']) }}#results" class="v2-rclear">Clear filter</a>
       @endif
     </div>
 
@@ -499,7 +499,7 @@
 </form>
 {{-- Its own form: the runs table sits inside the run form, and forms cannot nest. --}}
 <form method="POST" id="delForm" style="display:none">@csrf @method('DELETE')</form>
-<form method="GET" id="resultsFilter" action="{{ route('admin.v2-diagnose') }}#results"></form>
+<form method="GET" id="resultsFilter" action="{{ route($dx['route']) }}#results"></form>
 
 @include('admin.v2-diagnose.partials.workflow')
 <script>
@@ -507,7 +507,7 @@
       A row still running gets its new workflow state; a row that has
       finished is replaced by its rendered row, in place — no reload. ── */
 (function () {
-  var url = @json(route('admin.v2-diagnose.live'));
+  var url = @json(route($dx['route'] . '.live'));
   var note = document.getElementById('liveNote'), noteText = document.getElementById('liveNoteText');
   var timer = null, fails = 0, busy = false;
 
@@ -716,8 +716,8 @@
   var archEl = document.getElementById('arch'), pickedEl = document.getElementById('picked');
   var fPer = document.getElementById('f_per'), pagesEl = document.getElementById('f_pages');
   var rows = [], byId = {}, page = 1, meta = null, seq = 0, current = null;
-  var archiveUrl = @json(route('admin.v2-diagnose.archive'));
-  var contextUrl = @json(url('admin/v2-diagnose/sample'));
+  var archiveUrl = @json(route($dx['route'] . '.archive'));
+  var contextUrl = @json(url($dx['url'] . '/sample'));
   var VERDICT = { correct: '✓ correct', partial: '≈ partial', wrong: '✗ wrong' };
 
   // The organ alone lists its slides; stain, search and "not run" narrow them on the server.
@@ -797,7 +797,7 @@
       var last = s.runs[0], picked = String(s.id) === sid.value;
       var WORD = { correct: '✓ Correct', partial: '≈ Partial', wrong: '✗ Wrong', review: '⚑ Label under review' };
       var runs = last
-        ? '<span class="v2-used" title="This slide has been through V2 Diagnose before">● Used ×' + s.runs.length + '</span>'
+        ? '<span class="v2-used" title="This slide has been through {{ $dx['title'] }} before">● Used ×' + s.runs.length + '</span>'
           + '<a class="v2-runlink" href="' + last.url + '" target="_blank" onclick="event.stopPropagation()" title="Open run #' + last.id + '">'
           + (last.verdict ? '<span class="v2-match ' + last.verdict + '">' + WORD[last.verdict] + '</span>' : esc(last.status))
           + '<span class="v2-sub" style="display:block">#' + last.id + ' · ' + esc(last.when) + '</span></a>'
@@ -805,7 +805,7 @@
       var pres = [s.site, s.laterality && !(s.site || '').toLowerCase().includes(s.laterality.toLowerCase()) ? s.laterality : null].filter(Boolean).join(' · ');
       var who = [s.sex ? cap(s.sex) : null, s.age != null ? s.age + ' y' : null, s.race].filter(Boolean).join(' · ');
       return '<tr data-id="' + s.id + '" class="' + (s.runs.length ? 'used' : '') + (picked ? ' sel' : '') + '">'
-        + '<td class="v2-a-act"><button type="button" class="v2-go" data-act="run" title="Run V2 Diagnose on this slide now">▶ Run</button></td>'
+        + '<td class="v2-a-act"><button type="button" class="v2-go" data-act="run" title="Run {{ $dx['title'] }} on this slide now">▶ Run</button></td>'
         + '<td class="v2-a-slide"><div class="v2-id" title="' + esc(s.label) + '">' + esc(s.case || s.label) + '</div>'
           + '<div class="v2-sub">#' + s.id + (s.stain ? ' · ' + esc(s.stain) : '') + '</div>'
           + (who ? '<div class="v2-who">' + esc(who) + '</div>' : '') + '</td>'
@@ -839,7 +839,7 @@
     if (!s.runs.length) {
       html = '<div class="v2-sw"><div class="v2-sw-name">' + name + '</div>' + facts
         + '<div class="v2-sw-note">This slide has not been analysed before.</div></div>';
-      opts = { icon: 'question', title: 'Run V2 Diagnose on this slide?', confirmButtonText: '▶ Yes, run it' };
+      opts = { icon: 'question', title: 'Run {{ $dx['title'] }} on this slide?', confirmButtonText: '▶ Yes, run it' };
     } else {
       var WORD = { correct: '✓ Correct', partial: '≈ Partially correct', wrong: '✗ Wrong', review: '⚑ Label under review' };
       var runs = s.runs.map(function (r) {
@@ -866,7 +866,7 @@
 
     if (!window.Swal) { // the CDN did not load: still ask
       if (confirm((s.runs.length ? 'This slide has been analysed ' + s.runs.length + ' time(s) before. Run it again?'
-                                 : 'Run V2 Diagnose on this slide?'))) go(s, btn);
+                                 : 'Run {{ $dx['title'] }} on this slide?'))) go(s, btn);
       return;
     }
     Swal.fire(Object.assign({
@@ -907,7 +907,7 @@
             + '<span><b>Run #' + r.id + '</b> · ' + esc(r.when) + '<br>' + esc(r.diagnosis || r.status)
             + (r.verdict ? ' · ' + VERDICT[r.verdict] : '') + '</span></a>';
         }).join('') + '</div>' : '')
-      + '<button type="button" class="v2-go v2-run-picked" id="runPicked">▶ Run V2 Diagnose on this slide</button>';
+      + '<button type="button" class="v2-go v2-run-picked" id="runPicked">▶ Run {{ $dx['title'] }} on this slide</button>';
     pickedEl.hidden = false;
     applyKnown(s.form, s);
     if (!quiet) pickedEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

@@ -16,6 +16,7 @@ use App\Services\V2WrittenCheck;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\View;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 
@@ -29,7 +30,41 @@ class V2DiagnoseController extends Controller
     /** Same confinement as the AI workflow intake: the path is read by a worker. */
     private const PATH_ROOTS = ['/var/www/HISTO_AI/'];
 
-    public function __construct(private readonly V2DiagnoseRunner $runner) {}
+    /**
+     * The two portals this controller serves: V2 Diagnose, read by Claude Code,
+     * and Diagnostic 3, the same portal read by Codex. Which one a request is
+     * for comes from its route name; every page, list and run is that engine's.
+     */
+    public const PORTALS = [
+        'claude' => ['engine' => 'claude', 'route' => 'admin.v2-diagnose', 'url' => 'admin/v2-diagnose',
+                     'title' => 'V2 Diagnose', 'agent' => 'Claude Code'],
+        'codex'  => ['engine' => 'codex', 'route' => 'admin.v3-diagnose', 'url' => 'admin/v3-diagnose',
+                     'title' => 'Diagnostic 3', 'agent' => 'Codex'],
+    ];
+
+    /** The portal of the current request (V2 Diagnose unless a v3-diagnose route). */
+    public static function portal(): array
+    {
+        $name = (string) request()?->route()?->getName();
+        return self::PORTALS[str_starts_with($name, 'admin.v3-diagnose') ? 'codex' : 'claude'];
+    }
+
+    /** The portal a run belongs to. */
+    public static function portalOf(V2Diagnosis $run): array
+    {
+        return self::PORTALS[$run->isCodex() ? 'codex' : 'claude'];
+    }
+
+    public function __construct(private readonly V2DiagnoseRunner $runner)
+    {
+        View::share('dx', self::portal());
+    }
+
+    /** Only the runs of this request's engine. */
+    private function engine(): string
+    {
+        return self::portal()['engine'];
+    }
 
     /** What a results row needs to judge its answer against the recorded diagnosis. */
     private const TRUTH_WITH = ['sample:id,entity_submitter_id,file_name,category_id,disease_subtype_id',
@@ -72,7 +107,8 @@ class V2DiagnoseController extends Controller
         // diagnosis: they are not part of this page's results or its tally.
         // Every reading is listed and counted, comparison runs included: an error is
         // never taken off this page. A comparison run is labelled as one in its row.
-        $ordinary = fn ($q) => $q->where('origin', '!=', 'portal');
+        $engine = $this->engine();
+        $ordinary = fn ($q) => $q->where('origin', '!=', 'portal')->where('engine', $engine);
         $scoredRuns = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
             ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory']);   // the verdict reads both
         $outcomes = $scoredRuns->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
@@ -293,7 +329,7 @@ class V2DiagnoseController extends Controller
     private function runsFor($samples)
     {
         $bySample = $samples->keyBy('id');
-        return V2Diagnosis::whereIn('sample_id', $bySample->keys())->latest('id')
+        return V2Diagnosis::whereIn('sample_id', $bySample->keys())->where('engine', $this->engine())->latest('id')
             ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check', 'confirmatory'])
             ->each(fn ($r) => $r->setRelation('sample', $bySample[$r->sample_id]))
             ->groupBy('sample_id');
@@ -392,8 +428,8 @@ class V2DiagnoseController extends Controller
                     'confidence' => $r->confidence !== null ? (int) round($r->confidence * 100) : null,
                     'reason'    => $v['reason'] ?? null,
                     'when'      => $r->created_at?->format('Y-m-d'),
-                    'url'       => route('admin.v2-diagnose.show', $r->id),
-                    'overview'  => $overview ? route('admin.v2-diagnose.asset', [$r->id, $overview]) : null,
+                    'url'       => route(self::portalOf($r)['route'] . '.show', $r->id),
+                    'overview'  => $overview ? route(self::portalOf($r)['route'] . '.asset', [$r->id, $overview]) : null,
                 ];
             })->values(),
         ];
@@ -445,17 +481,20 @@ class V2DiagnoseController extends Controller
             'race'           => $v['race'] ?? null,
             'clinical_notes' => $v['clinical_notes'] ?? null,
             'wsi_path'       => $wsiPath,
+            'engine'         => $this->engine(),
             'status'         => 'queued',
         ]);
-        $run->stage('queued', 'Queued — waiting for a V2 worker.');
+        $run->stage('queued', 'Queued — waiting for a ' . self::portal()['title'] . ' worker.');
         RunV2Diagnosis::dispatch($run->id);
 
-        return redirect()->route('admin.v2-diagnose.show', $run)
+        return redirect()->route(self::portalOf($run)['route'] . '.show', $run)
             ->with('success', "Run #{$run->id} queued for slide #{$sample->id}.");
     }
 
     public function show(V2Diagnosis $run)
     {
+        // A run's page is always its own portal's, whichever address opened it.
+        View::share('dx', self::portalOf($run));
         $run->load('sample:id,entity_submitter_id,file_name,wsi_remote_path,category_id,disease_subtype_id',
             'sample.category:id,label_en', 'sample.diseaseSubtype:id,name', 'user:id,name');
         $wsi = $this->runner->resolveWsi($run);
@@ -515,7 +554,7 @@ class V2DiagnoseController extends Controller
             $out[$r->id] = $r->isRunning()
                 ? ['status' => $r->status, 'running' => true, 'progress' => $this->runner->brief($r)]
                 : ['status' => $r->status, 'running' => false,
-                   'html' => view('admin.v2-diagnose.partials.run-row', ['r' => $r, 'live' => null])->render()];
+                   'html' => view('admin.v2-diagnose.partials.run-row', ['r' => $r, 'live' => null, 'dx' => self::portalOf($r)])->render()];
         }
         // A run deleted meanwhile is reported as gone, so its row can go too.
         foreach (array_diff($ids, $runs->modelKeys()) as $gone) {
@@ -621,7 +660,8 @@ class V2DiagnoseController extends Controller
             return back()->withErrors(['run' => "Run #{$run->id} is still {$run->status}. Wait for it to finish, then delete it."]);
         }
 
-        $removed = $this->purgeClaudeRecords($run);
+        // Claude keeps its transcripts in the worker's HOME; Codex's stay in its CODEX_HOME.
+        $removed = $run->isCodex() ? [] : $this->purgeClaudeRecords($run);
         $this->runner->dropSlide($run);
 
         $root = realpath((string) config('v2_diagnose.runs_dir'));
@@ -644,7 +684,7 @@ class V2DiagnoseController extends Controller
         $run->delete();
         Log::info("[V2Diagnose] run #{$id} deleted by user #" . (auth()->id() ?? '?') . '; removed: ' . implode(', ', $removed));
 
-        return redirect()->route('admin.v2-diagnose')->with('success', "Run #{$id} deleted.");
+        return redirect()->route(self::portal()['route'])->with('success', "Run #{$id} deleted.");
     }
 
     /**
@@ -711,7 +751,7 @@ class V2DiagnoseController extends Controller
         }
         $this->runner->rerunInPlace($run);
 
-        return redirect()->route('admin.v2-diagnose.show', $run)
+        return redirect()->route(self::portalOf($run)['route'] . '.show', $run)
             ->with('success', "Run #{$run->id} queued again on the same slide; the previous attempt is kept.");
     }
 
