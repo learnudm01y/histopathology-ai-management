@@ -45,7 +45,7 @@
 | D2 | Public research slides (TCGA, BRACS, GTEx, CPTAC ...) and their tiles, crops, features | De-identified public data |
 | D3 | Clinical fields: age, sex, race, notes (main server: from GDC for public cases, or typed by an admin) | Yes (health data) |
 | D4 | Diagnosis labels and recorded diagnoses | Health data when linked to a person |
-| D5 | Portal accounts and demo requests: name, email, institution, title, use case, country; consent receipts; audit events | Yes |
+| D5 | Portal accounts and demo requests: name, email, institution, title, use case, country; per analysis session the visitor's email, IP address, user agent and original file name (`demo_sessions`); consent receipts; audit events | Yes |
 | D6 | Credentials: `.env`, API tokens, SSH/TLS private keys, Drive token, Claude login, DB password hashes | Security-critical |
 | D7 | Analysis results: diagnosis code and text, regions, heat map and region images | Health data when linked |
 | D8 | Operational identifiers: references (`DM-...`), run ids, sample ids, paths | Pseudonymous |
