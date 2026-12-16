@@ -64,7 +64,9 @@ class V2DiagnoseRunner
         $run->update(array_fill_keys(['stage_message', 'slide_width', 'slide_height', 'base_mpp', 'patch_size',
             'target_mpp', 'scale_l0', 'patches', 'run_dir', 'claude_model', 'claude_session_id', 'prompt',
             'raw_output', 'cost_usd', 'duration_ms', 'num_turns', 'usage', 'summary', 'diagnosis_code',
-            'diagnosis', 'confidence', 'regions_count', 'warnings', 'type_check', 'error', 'started_at', 'finished_at'], null)
+            'diagnosis', 'confidence', 'regions_count', 'warnings', 'type_check', 'error', 'started_at', 'finished_at',
+            'processing_started_at', 'processing_finished_at', 'result_available_at',
+            'engine_version', 'system_version', 'prompt_version'], null)
             + ['sam_refined' => false]);
         $run->stage('queued', "Re-run in place. Previous attempt: {$previous}"
             . ($kept ? "; its folder is kept as {$kept}." : '.'));

@@ -25,6 +25,9 @@ class V2Diagnosis extends Model
         'duration_ms', 'num_turns', 'usage',
         'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'confirmatory', 'options', 'error',
         'started_at', 'finished_at',
+        // The portal result's timings and versions (docs/portal/MODEL_C_CONTRACT.md).
+        'received_at', 'processing_started_at', 'processing_finished_at', 'result_available_at',
+        'engine_version', 'system_version', 'prompt_version',
     ];
 
     protected $casts = [
@@ -42,7 +45,19 @@ class V2Diagnosis extends Model
         'confidence'  => 'float',
         'started_at'  => 'datetime',
         'finished_at' => 'datetime',
+        'received_at'            => 'datetime',
+        'processing_started_at'  => 'datetime',
+        'processing_finished_at' => 'datetime',
+        'result_available_at'    => 'datetime',
     ];
+
+    /** Every run is received when it is created, whoever creates it. */
+    protected static function booted(): void
+    {
+        static::creating(function (self $run) {
+            $run->received_at ??= now();
+        });
+    }
 
     public function sample(): BelongsTo
     {

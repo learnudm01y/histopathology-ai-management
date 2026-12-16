@@ -4,6 +4,8 @@ namespace App\Jobs;
 
 use App\Models\V2Diagnosis;
 use App\Services\DemoPortal\DemoAnalyses;
+use App\Services\DemoPortal\ModelCContract;
+use App\Services\DemoPortal\PortalOutcome;
 use App\Services\V2DiagnoseRunner;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -61,8 +63,19 @@ class RunV2Diagnosis implements ShouldQueue
             return;
         }
         $run = V2Diagnosis::findOrFail($this->runId);
+        // The first time a worker took this attempt up; a run parked on the
+        // usage limit and resumed keeps it.
+        if (! $run->processing_started_at) {
+            $run->update(['processing_started_at' => $run->started_at ?? now()]);
+        }
 
         try {
+            // A portal run is read only for an organ and stain the contract
+            // lists (checked again here: the contract may have changed since
+            // the request was accepted).
+            if ($run->origin === DemoAnalyses::ORIGIN) {
+                $this->admitPortalRun($run);
+            }
             // A reading is only worth scoring if the model never saw the
             // answer: refuse before any work is spent on the slide.
             if ($leaks = $runner->blindingLeaks($run)) {
@@ -121,7 +134,13 @@ class RunV2Diagnosis implements ShouldQueue
             file_put_contents($runner->runDir($run) . '/prompt.md', $prompt);
             file_put_contents($runner->runDir($run) . '/prompt_version', $runner->promptVersion($run));
             // A run queued for a model comparison keeps the model it was given.
-            $run->update(['prompt' => $prompt, 'claude_model' => $run->claude_model ?: config('v2_diagnose.claude.model')]);
+            // The versions it is read with are recorded now, for its result.
+            $model = $run->claude_model ?: config('v2_diagnose.claude.model');
+            $contract = app(ModelCContract::class);
+            $run->update(['prompt' => $prompt, 'claude_model' => $model,
+                          'engine_version' => $contract->engineVersion($model),
+                          'system_version' => $contract->systemVersion(),
+                          'prompt_version' => $runner->promptVersion($run)]);
             $run->stage('analysing', "Sending {$run->patches} tiles to the AI analysis model.");
             $sheets = (int) ceil($run->patches / 16);
             $runner->mark($run, 'survey', 'Sending the tiles to the AI analysis model', 0, $sheets);
@@ -190,6 +209,7 @@ class RunV2Diagnosis implements ShouldQueue
                     $typeCheck ? V2DiagnoseRunner::typeWarning($typeCheck) : null])),
                 'type_check'    => $typeCheck,
                 'finished_at'   => now(),
+                'processing_finished_at' => now(),
             ]);
             // What the run page draws from, built now so its first view does not wait for it.
             try {
@@ -205,12 +225,42 @@ class RunV2Diagnosis implements ShouldQueue
                     Log::warning("[V2Diagnose] run #{$run->id}: portal export left to the first request: {$e->getMessage()}");
                 }
             }
+            $run->update(['result_available_at' => now()]);
             $run->stage('completed', 'Done — ' . ($final['regions'] ?? 0) . ' regions drawn on the slide.');
         } catch (\Throwable $e) {
             $runner->dropSlide($run);
             Log::error("[V2Diagnose] run #{$run->id} failed: {$e->getMessage()}");
-            $run->update(['error' => mb_substr($e->getMessage(), 0, 4000), 'finished_at' => now()]);
+            $run->update(['error' => mb_substr($e->getMessage(), 0, 4000)] + self::ended());
             $run->stage('failed', 'Failed: ' . mb_substr($e->getMessage(), 0, 300));
+        }
+    }
+
+    /** The times a run that has ended records: finished, and its outcome there to be fetched. */
+    private static function ended(): array
+    {
+        return ['finished_at' => now(), 'processing_finished_at' => now(), 'result_available_at' => now()];
+    }
+
+    /**
+     * Refuse a portal run whose organ or stain the contract does not list
+     * (PortalOutcome::REFUSED_*: the portal is told unsupported_organ or
+     * unsupported_stain). The run's organ and stain are put in the
+     * contract's own names.
+     */
+    private function admitPortalRun(V2Diagnosis $run): void
+    {
+        $contract = app(ModelCContract::class);
+        $organ = $contract->supportedOrgan($run->organ);
+        if (! $organ) {
+            throw new \RuntimeException(PortalOutcome::REFUSED_ORGAN . ' for Model C: ' . mb_substr((string) $run->organ, 0, 100));
+        }
+        $given = trim((string) $run->stain);
+        $stain = $given !== '' ? $contract->stain($organ, $given) : null;
+        if ($given !== '' && ! $stain) {
+            throw new \RuntimeException(PortalOutcome::REFUSED_STAIN . " for {$organ['display_name']}: " . mb_substr($given, 0, 100));
+        }
+        if ($run->organ !== $organ['engine_organ'] || $run->stain !== $stain) {
+            $run->update(['organ' => $organ['engine_organ'], 'stain' => $stain]);
         }
     }
 
@@ -220,7 +270,7 @@ class RunV2Diagnosis implements ShouldQueue
         // catch above never runs.
         $run = V2Diagnosis::find($this->runId);
         if ($run && $run->isRunning()) {
-            $run->update(['error' => mb_substr($e->getMessage(), 0, 4000), 'finished_at' => now()]);
+            $run->update(['error' => mb_substr($e->getMessage(), 0, 4000)] + self::ended());
             $run->stage('failed', 'Failed: the worker stopped the run (' . class_basename($e) . ').');
         }
     }
@@ -272,7 +322,7 @@ class RunV2Diagnosis implements ShouldQueue
     private function waitForPreparation(V2Diagnosis $run): void
     {
         if ($this->wait >= 4 * self::MAX_WAITS) {
-            $run->update(['error' => 'The slide was being prepared by another job for too long.', 'finished_at' => now()]);
+            $run->update(['error' => 'The slide was being prepared by another job for too long.'] + self::ended());
             $run->stage('failed', 'Failed: the slide was being prepared by another job for too long.');
             return;
         }
@@ -285,7 +335,7 @@ class RunV2Diagnosis implements ShouldQueue
     private function waitForSlide(V2Diagnosis $run): void
     {
         if ($this->wait >= self::MAX_WAITS) {
-            $run->update(['error' => 'The slide never became readable on this server.', 'finished_at' => now()]);
+            $run->update(['error' => 'The slide never became readable on this server.'] + self::ended());
             $run->stage('failed', 'Failed: the slide never became readable on this server.');
             return;
         }

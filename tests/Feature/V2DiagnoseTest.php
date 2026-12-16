@@ -69,7 +69,8 @@ class V2DiagnoseTest extends TestCase
                   '2026_12_07_000001_add_origin_to_v2_diagnoses_table',
                   '2026_12_07_000002_add_type_check_to_v2_diagnoses_table',
                   '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table',
-                  '2026_12_08_000002_add_options_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_08_000002_add_options_to_v2_diagnoses_table',
+                  '2026_12_16_200001_add_portal_result_fields_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
 
@@ -1623,6 +1624,52 @@ class V2DiagnoseTest extends TestCase
             $this->assertDoesNotMatchRegularExpression('/TCGA-[A-Z0-9]{2}-[A-Z0-9]{4}|BRACS_\d+|run #\d+/i',
                 file_get_contents($f->getPathname()), $f->getFilename());
         }
+    }
+
+    public function test_a_run_records_its_timings_and_versions_for_the_portal(): void
+    {
+        Queue::fake();
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $this->travelTo(now()->startOfMinute());
+        $handoff = storage_path('framework/testing/v2_slides_in');
+        File::ensureDirectoryExists($handoff);
+        file_put_contents("{$handoff}/T-1.svs", 'the slide');
+        $run = V2Diagnosis::create(['origin' => 'portal', 'external_ref' => 'T-1', 'organ' => 'Breast', 'stain' => 'H&E',
+                                    'status' => 'queued', 'wsi_path' => "{$handoff}/T-1.svs"]);
+        $this->assertNotNull($run->received_at);
+        $this->preparedSlide("run-{$run->id}");
+
+        // Parked on the usage limit first: processing has started, and stays started from then.
+        $this->travel(1)->minutes();
+        \Illuminate\Support\Facades\Cache::put('v2:quota_until', time() + 3600, 3600);
+        (new RunV2Diagnosis($run->id))->handle($runner);
+        $started = $run->fresh()->processing_started_at;
+        $this->assertSame('waiting_quota', $run->fresh()->status);
+        $this->assertNotNull($started);
+        $this->assertNull($run->fresh()->processing_finished_at);
+
+        $this->travel(61)->minutes();
+        \Illuminate\Support\Facades\Cache::forget('v2:quota_until');
+        $this->promptsSentFor($run, analyseOnly: true);
+        $run->refresh();
+        $this->assertEquals($started, $run->processing_started_at, 'the first start is kept');
+        $this->assertTrue($run->started_at->greaterThan($started), 'the resume is a later claim');
+        $this->assertTrue($run->received_at->lessThan($run->processing_started_at));
+        $this->assertTrue($run->processing_started_at->lessThanOrEqualTo($run->processing_finished_at));
+        $this->assertTrue($run->processing_finished_at->lessThanOrEqualTo($run->result_available_at));
+        $this->assertMatchesRegularExpression('/^v2\.0\+m[0-9a-f]{8}$/', $run->engine_version);
+        $this->assertSame(app(\App\Services\DemoPortal\ModelCContract::class)->systemVersion(), $run->system_version);
+        $this->assertNotSame('', $run->system_version);
+        $this->assertSame($runner->promptVersion(), $run->prompt_version);
+
+        // A re-run in place starts its timings and versions again; it was received when it was.
+        $runner->rerunInPlace($run);
+        $run->refresh();
+        $this->assertNotNull($run->received_at);
+        $this->assertSame([null, null, null, null, null, null], [$run->processing_started_at, $run->processing_finished_at,
+            $run->result_available_at, $run->engine_version, $run->system_version, $run->prompt_version]);
+        File::deleteDirectory($runner->runDir($run) . '.attempt1');
+        File::deleteDirectory($handoff);
     }
 
     public function test_the_system_version_is_read_from_the_git_checkout(): void

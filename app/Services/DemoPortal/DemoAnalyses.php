@@ -3,13 +3,11 @@
 namespace App\Services\DemoPortal;
 
 use App\Jobs\RunV2Diagnosis;
-use App\Models\Organ;
 use App\Models\V2Diagnosis;
 use App\Services\V2DiagnoseRunner;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 
 /**
@@ -18,8 +16,14 @@ use Symfony\Component\Process\Process;
  * A portal run is an ordinary V2 run with origin 'portal' and the portal's
  * reference, on a queue the workers serve first. What leaves this class is
  * a projection: status in the portal's terms and, once finished, the
- * exported result (scripts/portal_export.py). Stage messages, errors,
- * transcripts, usage and timings stay here.
+ * exported result (scripts/portal_export.py) with the contract's result
+ * fields (PortalOutcome). Stage messages, error text, transcripts and usage
+ * stay here.
+ *
+ * Organ and stain come only from the contract's allow-lists
+ * (ModelCContract): what the portal sends is matched against them and the
+ * contract's own names are stored and sent to the engine, never the text the
+ * portal sent.
  */
 class DemoAnalyses
 {
@@ -30,7 +34,9 @@ class DemoAnalyses
 
     private const SLIDE_EXTENSIONS = '/\.(svs|tiff?|ndpi|scn)$/i';
 
-    public function __construct(private readonly V2DiagnoseRunner $runner) {}
+    public function __construct(private readonly V2DiagnoseRunner $runner,
+                                private readonly ModelCContract $contract,
+                                private readonly PortalOutcome $outcome) {}
 
     public function find(string $reference): ?V2Diagnosis
     {
@@ -62,11 +68,32 @@ class DemoAnalyses
     }
 
     /**
+     * The organ and stain a request names, as the contract names them:
+     * [organ entry, canonical stain or null, error code or null]. Anything
+     * not on the contract's lists is refused, never passed on as text.
+     *
+     * @return array{0: ?array, 1: ?string, 2: ?string}
+     */
+    public function admit(string $organ, ?string $stain): array
+    {
+        $o = $this->contract->supportedOrgan($organ);
+        if (! $o) {
+            return [null, null, 'UNSUPPORTED_ORGAN'];
+        }
+        if ($stain === null || trim($stain) === '') {
+            return [$o, null, null];
+        }
+        $canonical = $this->contract->stain($o, $stain);
+        return $canonical ? [$o, $canonical, null] : [$o, null, 'UNSUPPORTED_STAIN'];
+    }
+
+    /**
      * Start a run for the reference, or find the one it already started.
+     * $organ is the contract's entry (admit()), $stain its canonical name.
      *
      * @return array{0: V2Diagnosis, 1: bool} the run, and whether it is new
      */
-    public function submit(string $reference, string $slide, string $organ, ?string $stain): array
+    public function submit(string $reference, string $slide, array $organ, ?string $stain): array
     {
         if ($run = $this->find($reference)) {
             return [$run, false];
@@ -75,7 +102,7 @@ class DemoAnalyses
             $run = V2Diagnosis::create([
                 'origin'       => self::ORIGIN,
                 'external_ref' => $reference,
-                'organ'        => $this->organName($organ),
+                'organ'        => (string) $organ['engine_organ'],
                 'stain'        => $stain,
                 'wsi_path'     => $slide,
                 'status'       => 'queued',
@@ -105,40 +132,65 @@ class DemoAnalyses
             default                   => ['failed', 'The analysis could not be completed'],
         };
 
+        $state = $this->outcome->state($run);
         return [
             'reference'        => $run->external_ref,
             'status'           => $status,
             'stage_label'      => $label,
             'progress_percent' => $this->progress($run, $status),
             'waiting_reason'   => $status === 'waiting' ? 'capacity' : null,
-            'error_code'       => $status === 'failed' ? $this->errorCode($run) : null,
+            'error_code'       => $status === 'failed' ? $state['error']['code'] ?? 'ANALYSIS_FAILED' : null,
             'model'            => (string) config('demo_portal.model_name'),
             'created_at'       => $run->created_at?->toIso8601String(),
             'started_at'       => $run->started_at?->toIso8601String(),
             'finished_at'      => $status === 'completed' || $status === 'failed'
                 ? $run->finished_at?->toIso8601String() : null,
+            // The contract's result fields (null while running): separate from status.
+            'result_state'        => $state['result_state'],
+            'not_analyzed_reason' => $state['not_analyzed_reason'],
+            'error'               => $state['error'],
         ];
     }
 
-    /** The finished result, exported on first use. Null while the run has not completed. */
+    /**
+     * The finished result: the completed answer, exported on first use, or
+     * for a failed run the not-analysed outcome. Null while the run is still
+     * going. Either way it carries the contract's result fields.
+     */
     public function result(V2Diagnosis $run): ?array
     {
+        if ($run->status === 'failed') {
+            return $this->notAnalysed($run);
+        }
         if ($run->status !== 'completed') {
             return null;
         }
-        $x = json_decode((string) file_get_contents($this->export($run) . '/export.json'), true) ?: [];
+        $file = $this->export($run) . '/export.json';
+        $x = json_decode((string) file_get_contents($file), true) ?: [];
 
         $dx = $x['diagnosis'] ?? [];
         $findings = array_filter(array_map(fn ($v) => $this->clean($v), (array) ($x['findings'] ?? [])));
+        $code = $this->clean($dx['code'] ?? $run->diagnosis_code);
+        $engine = isset($dx['confidence']) ? (float) $dx['confidence']
+            : ($run->confidence !== null ? (float) $run->confidence : null);
+        // The one confidence: diagnosis.confidence is the same number, kept for older readers.
+        $confidence = $this->outcome->confidence($run, $engine);
+        $state = $this->outcome->state($run, $code);
 
         return [
             'reference' => $run->external_ref,
+            'status'    => 'completed',
             'model'     => (string) config('demo_portal.model_name'),
+            'result_state'        => $state['result_state'],
+            'not_analyzed_reason' => $state['not_analyzed_reason'],
+            'confidence'          => $confidence,
+            'timings'             => $this->outcome->timings($run, $file),
+            'engine'              => $this->outcome->engine($run, $this->runner->runDir($run)),
+            'error'               => $state['error'],
             'diagnosis' => [
-                'code'       => $this->clean($dx['code'] ?? $run->diagnosis_code),
+                'code'       => $code,
                 'label'      => $this->clean($dx['label'] ?? $run->diagnosis),
-                'confidence' => isset($dx['confidence']) ? round((float) $dx['confidence'], 3)
-                    : ($run->confidence !== null ? round($run->confidence, 3) : null),
+                'confidence' => $confidence['value'] ?? null,
             ],
             'summary'   => $this->clean($x['summary'] ?? $run->summary),
             'findings'  => $findings ?: null,
@@ -156,6 +208,31 @@ class DemoAnalyses
                 'file'   => $r['file'],
             ], array_slice((array) ($x['rois'] ?? []), 0, (int) config('demo_portal.max_regions', 12)))),
             'coverage'  => $x['coverage'] ?? null,
+        ];
+    }
+
+    /** A failed run's result: not analysed, why, and the fixed error; no answer. */
+    private function notAnalysed(V2Diagnosis $run): array
+    {
+        $state = $this->outcome->state($run);
+        return [
+            'reference' => $run->external_ref,
+            'status'    => 'failed',
+            'model'     => (string) config('demo_portal.model_name'),
+            'result_state'        => $state['result_state'],
+            'not_analyzed_reason' => $state['not_analyzed_reason'],
+            'confidence'          => null,
+            'timings'             => $this->outcome->timings($run),
+            'engine'              => $this->outcome->engine($run, $this->runner->runDir($run)),
+            'error'               => $state['error'],
+            'diagnosis' => ['code' => null, 'label' => null, 'confidence' => null],
+            'summary'   => null,
+            'findings'  => null,
+            'slide'     => null,
+            'overview'  => null,
+            'heatmap'   => null,
+            'rois'      => [],
+            'coverage'  => null,
         ];
     }
 
@@ -234,25 +311,18 @@ class DemoAnalyses
         }
     }
 
-    private function errorCode(V2Diagnosis $run): string
-    {
-        return preg_match('/not readable|never became readable/i', (string) $run->error)
-            ? 'SLIDE_NOT_READABLE' : 'ANALYSIS_FAILED';
-    }
-
-    /** The organ as this site names it: the portal sends its own key ("breast"). */
-    private function organName(string $organ): string
-    {
-        $key = Str::of($organ)->replace(['-', '_'], ' ')->squish()->lower()->toString();
-        return Organ::whereRaw('LOWER(name) = ?', [$key])->value('name') ?? Str::title($key);
-    }
-
-    /** Text bound for the portal, with any vendor or tool name replaced by the model's. */
+    /**
+     * Text bound for the portal, with any vendor, tool or model name replaced
+     * by the model's: "Claude", "Claude Code", a model id such as
+     * "claude-opus-5-5" or "Claude Sonnet 4.5", "Opus 5", "Anthropic".
+     */
     private function clean(mixed $v): ?string
     {
         if (! is_string($v) || trim($v) === '') {
             return null;
         }
-        return trim(preg_replace('/\b(claude(\s+code)?|anthropic)\b/i', (string) config('demo_portal.model_name'), $v));
+        $vendor = '/\b(?:claude(?:[\s-]+(?:code|opus|sonnet|haiku|\d+(?:[.-]\d+)*))*'
+            . '|(?:opus|sonnet|haiku)[\s-]+\d+(?:[.-]\d+)*|anthropic)\b/i';
+        return trim(preg_replace($vendor, (string) config('demo_portal.model_name'), $v));
     }
 }

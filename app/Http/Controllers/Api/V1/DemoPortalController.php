@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Services\DemoPortal\DemoAnalyses;
 use App\Services\DemoPortal\ModelCContract;
+use App\Services\DemoPortal\PortalOutcome;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -46,8 +47,8 @@ class DemoPortalController extends Controller
         $v = Validator::make($request->all(), [
             'reference'  => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
             'slide_path' => ['required', 'string', 'max:1000'],
-            'organ'      => ['required', 'string', 'max:100', 'regex:/^[\pL\pN _-]+$/u'],
-            'stain'      => ['nullable', 'string', 'max:100'],
+            'organ'      => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9 _-]+$/'],
+            'stain'      => ['nullable', 'string', 'max:40', 'regex:/^[A-Za-z0-9 &-]+$/'],
         ]);
         if ($v->fails()) {
             return $this->error('VALIDATION_FAILED', 'The request is not valid.', 422, $v->errors()->toArray());
@@ -57,6 +58,11 @@ class DemoPortalController extends Controller
         if ($run = $this->analyses->find($in['reference'])) {
             return response()->json(['data' => $this->analyses->status($run)], 200);
         }
+        // Only what the contract lists goes to the engine; the text sent never does.
+        [$organ, $stain, $refused] = $this->analyses->admit($in['organ'], $in['stain'] ?? null);
+        if ($refused) {
+            return $this->error($refused, PortalOutcome::error($refused)['message'], 422);
+        }
         $slide = $this->analyses->slide($in['slide_path']);
         if (! $slide) {
             return $this->error('SLIDE_NOT_READABLE', 'The slide cannot be read from the hand-over folder.', 422);
@@ -65,7 +71,7 @@ class DemoPortalController extends Controller
             return $this->error('CAPACITY_REACHED', 'The daily analysis capacity has been reached. Try again tomorrow.', 429);
         }
 
-        [$run, $created] = $this->analyses->submit($in['reference'], $slide, $in['organ'], $in['stain'] ?? null);
+        [$run, $created] = $this->analyses->submit($in['reference'], $slide, $organ, $stain);
         return response()->json(['data' => $this->analyses->status($run)], $created ? 202 : 200);
     }
 
@@ -81,7 +87,8 @@ class DemoPortalController extends Controller
         if (! $run) {
             return $this->notFound();
         }
-        if ($run->status !== 'completed') {
+        // A failed run has a result too: not analysed, with the reason.
+        if (! in_array($run->status, ['completed', 'failed'], true)) {
             return $this->error('RESULT_NOT_READY', 'The analysis has not completed.', 409);
         }
         try {
