@@ -975,27 +975,89 @@ class V2DiagnoseRunner
     }
 
     /**
+     * Words and codes that name a diagnosis. Case details that contain any of
+     * them are refused whatever slide they come with: the model must read
+     * the tissue blind to the answer. Whole words only (case ignored), so
+     * "lymphoma" never matches "lymph" and "BRCA1" never matches "BRCA".
+     */
+    public const DIAGNOSIS_TERMS = [
+        // Breast types and lesions, and their codes.
+        'ductal', 'lobular', 'duct carcinoma', 'lobular carcinoma', 'carcinoma in situ', 'in situ',
+        'IDC', 'ILC', 'DCIS', 'LCIS', 'IDC-NST', 'NST', 'ADH', 'ALH', 'FEA', 'UDH', 'FCC', 'MPC', 'MBC',
+        'mucinous', 'tubular carcinoma', 'micropapillary', 'metaplastic', 'medullary', 'cribriform',
+        'phyllodes', 'fibroadenoma', 'papilloma', 'papillary', 'adenosis', 'hyperplasia', 'atypia', 'atypical',
+        'fibrocystic', 'nottingham', 'E-cadherin',
+        // Malignancy in general.
+        'carcinoma', 'carcinomas', 'adenocarcinoma', 'adenocarcinomas', 'cancer', 'cancers', 'malignant',
+        'malignancy', 'neoplasm', 'neoplasia', 'neoplastic', 'metastasis', 'metastases', 'metastatic',
+        'invasive', 'infiltrating', 'sarcoma', 'sarcomatoid', 'lymphoma', 'melanoma', 'mesothelioma',
+        'adenoma', 'tumour', 'tumor', 'tumours', 'tumors',
+        // Brain, lung, prostate and other organs' codes and types.
+        'glioma', 'glioblastoma', 'astrocytoma', 'oligodendroglioma', 'oligoastrocytoma', 'meningioma',
+        'xanthoastrocytoma', 'GBM', 'LGG', 'PXA', 'squamous', 'adenosquamous', 'small cell', 'non-small cell',
+        'LUAD', 'LUSC', 'SCLC', 'NSCLC', 'ADSQ', 'PRAD', 'gleason', 'acinar', 'histiocytosis', 'PLCH', 'LCH',
+        'COAD', 'HCC', 'RCC', 'ccRCC', 'PDAC', 'BRCA', 'NONDX',
+        // Archives the answer could be looked up in.
+        'TCGA', 'BRACS', 'CPTAC', 'CAMELYON', 'BACH', 'GDC',
+    ];
+
+    /** Words that are never taken from a recorded diagnosis on their own: they name nothing. */
+    private const NEUTRAL_WORDS = ['nos', 'not', 'otherwise', 'specified', 'other', 'type', 'with', 'and', 'the',
+        'cell', 'cells', 'site', 'sites', 'tissue', 'primary', 'origin', 'unknown', 'reported', 'from', 'left',
+        'right', 'upper', 'lower', 'grade', 'stage', 'normal', 'benign', 'none', 'case', 'slide'];
+
+    /**
      * Terms in the case details the model is given that would tell it the
      * answer or which archive the slide came from: the slide's own
-     * identifiers, its recorded diagnosis, and archive names. The model must
-     * read the tissue blind to all of them.
+     * identifiers and file name, its recorded diagnosis (category, subtype
+     * and the case's GDC primary diagnosis, as a phrase and word by word),
+     * every disease and category name the archive knows, diagnosis words and
+     * codes (DIAGNOSIS_TERMS), and archive names. The model must read the
+     * tissue blind to all of them. Organ and stain names never count, so the
+     * organ alone is never refused.
+     *
+     * What is checked is what the model is given: organ and stain always;
+     * race and notes only when they are sent (sendsClinicalContext()), since
+     * otherwise they never leave this site.
      *
      * @return string[]
      */
     public function blindingLeaks(V2Diagnosis $run): array
     {
-        $text = implode("\n", array_filter([$run->organ, $run->stain, $run->race, $run->clinical_notes]));
+        $sent = [$run->organ, $run->stain];
+        if ($this->sendsClinicalContext($run)) {
+            array_push($sent, $run->race, $run->clinical_notes);
+        }
+        $text = implode("\n", array_filter($sent));
         if (trim($text) === '') {
             return [];
         }
-        $terms = ['TCGA', 'BRACS', 'CPTAC', 'CAMELYON', 'BACH', 'GDC'];
+        $terms = self::DIAGNOSIS_TERMS;
         if ($s = $run->sample) {
             $s->loadMissing('category:id,label_en', 'diseaseSubtype:id,name');
             array_push($terms, $s->entity_submitter_id, pathinfo((string) $s->file_name, PATHINFO_FILENAME),
                 $s->category?->label_en, $s->diseaseSubtype?->name);
+            $primary = $this->primaryDiagnosis($s);
+            if ($primary !== null) {
+                // "Infiltrating duct carcinoma, NOS": the phrase without its NOS, and each word that names something.
+                $phrase = trim((string) preg_replace('/[\s,;]*\bNOS\b\.?/i', '', $primary), " \t,;.");
+                $terms[] = $phrase;
+                foreach (preg_split('/[^\p{L}\p{N}-]+/u', $phrase) ?: [] as $w) {
+                    if (mb_strlen($w) >= 3 && ! in_array(mb_strtolower($w), self::NEUTRAL_WORDS, true)) {
+                        $terms[] = $w;
+                    }
+                }
+            }
         }
+        // Every disease and category name the archive files slides under.
+        array_push($terms, ...$this->archiveDiagnosisNames());
+
+        $neutral = $this->neutralNames();
         $found = [];
         foreach (array_unique(array_filter(array_map(fn ($t) => trim((string) $t), $terms), fn ($t) => mb_strlen($t) >= 2)) as $t) {
+            if (in_array(mb_strtolower($t), $neutral, true)) {
+                continue;
+            }
             if (preg_match('/(?<![\p{L}\p{N}])' . preg_quote($t, '/') . '(?![\p{L}\p{N}])/iu', $text)) {
                 $found[] = $t;
             }
@@ -1004,6 +1066,60 @@ class V2DiagnoseRunner
             $found[] = $m[0];
         }
         return array_values(array_unique($found));
+    }
+
+    /** The GDC primary diagnosis recorded for the slide's case, or null. */
+    private function primaryDiagnosis(Sample $s): ?string
+    {
+        try {
+            $dx = trim((string) $s->patientCase?->clinicalInfo?->primary_diagnosis);
+        } catch (\Throwable) {
+            return null;            // no clinical record on this database
+        }
+        return $dx === '' || in_array(strtolower($dx), ['not reported', 'unknown', "'--", '--'], true) ? null : $dx;
+    }
+
+    /** Disease subtype names and category labels the archive knows, longest first. */
+    private function archiveDiagnosisNames(): array
+    {
+        $names = [];
+        foreach ([['disease_subtypes', 'name'], ['categories', 'label_en']] as [$table, $col]) {
+            try {
+                array_push($names, ...\Illuminate\Support\Facades\DB::table($table)->whereNotNull($col)->pluck($col)->all());
+            } catch (\Throwable) {
+                // a database without the taxonomy tables has none to add
+            }
+        }
+        // Labels that are words of everyday clinical text ("normal", "other") are not names of a diagnosis.
+        $names = array_filter($names, fn ($n) => ! in_array(mb_strtolower(trim((string) $n)), self::NEUTRAL_WORDS, true));
+        usort($names, fn ($a, $b) => mb_strlen((string) $b) <=> mb_strlen((string) $a));
+        return array_values(array_unique($names));
+    }
+
+    /**
+     * Organ and stain names this site and the contract know, lower case: a
+     * term equal to one of them is not a diagnosis (an archive category
+     * called after its organ, say), so a real organ or stain is never
+     * refused. The run's own organ and stain text is not among them: typed
+     * as "IDC", it is still refused.
+     */
+    private function neutralNames(): array
+    {
+        $names = [];
+        foreach ([['organs', 'name'], ['stains', 'name']] as [$table, $col]) {
+            try {
+                array_push($names, ...\Illuminate\Support\Facades\DB::table($table)->pluck($col)->all());
+            } catch (\Throwable) {
+            }
+        }
+        foreach ((array) config('model_c_contract.organs') as $key => $o) {
+            array_push($names, (string) $key, (string) ($o['display_name'] ?? ''), (string) ($o['engine_organ'] ?? ''),
+                ...(array) ($o['catalog_codes'] ?? []));
+        }
+        foreach ((array) config('model_c_contract.stains') as $canonical => $spellings) {
+            array_push($names, (string) $canonical, ...(array) $spellings);
+        }
+        return array_values(array_unique(array_filter(array_map(fn ($n) => mb_strtolower(trim((string) $n)), $names))));
     }
 
     /** The slide copied off the Drive mount in pieces, reporting as it goes. */

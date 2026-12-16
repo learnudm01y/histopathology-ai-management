@@ -570,10 +570,14 @@ class V2DiagnoseTest extends TestCase
         $runner = app(\App\Services\V2DiagnoseRunner::class);
         $cat = \Illuminate\Support\Facades\DB::table('categories')->insertGetId(['label_en' => 'tumor']);
         $sub = \Illuminate\Support\Facades\DB::table('disease_subtypes')->insertGetId(['category_id' => $cat, 'name' => 'ILC']);
+        $case = \Illuminate\Support\Facades\DB::table('cases')->insertGetId(['case_id' => 'gdc-uuid-a2fo']);
         $s = Sample::forceCreate(['entity_submitter_id' => 'TCGA-AC-A2FO', 'file_name' => 'TCGA-AC-A2FO-01Z-00-DX1.svs',
-                                  'category_id' => $cat, 'disease_subtype_id' => $sub]);
+                                  'category_id' => $cat, 'disease_subtype_id' => $sub, 'case_id' => $case]);
         $mk = fn (?string $notes) => V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast',
                                                           'clinical_notes' => $notes, 'status' => 'queued']);
+        // Notes are checked when they are sent: by default they are not (no clinical data leaves).
+        $this->assertSame([], $runner->blindingLeaks($mk('known ILC, re-excision')));
+        config(['v2_diagnose.clinical_context.send' => true]);
 
         $this->assertSame([], $runner->blindingLeaks($mk(null)));
         $this->assertSame([], $runner->blindingLeaks($mk('mass 2.3 cm, core biopsy, oncology review')));
@@ -1504,6 +1508,93 @@ class V2DiagnoseTest extends TestCase
         $this->preparedSlide("run-{$portal->id}");
         [$prompt] = $this->promptsSentFor($portal);
         $this->assertNoClinicalData($prompt, 'portal run, switch on');
+    }
+
+    public function test_a_slide_named_after_its_diagnosis_leaks_nothing_to_the_model(): void
+    {
+        Queue::fake();
+        $db = \Illuminate\Support\Facades\DB::table(...);
+        $tumour = $db('categories')->insertGetId(['label_en' => 'tumor']);
+        $ilc = $db('disease_subtypes')->insertGetId(['category_id' => $tumour, 'name' => 'ILC']);
+        $case = $db('cases')->insertGetId(['case_id' => 'gdc-uuid-ilc', 'submitter_id' => 'ILC-lobular-07']);
+        $db('clinical_slide_case_information')->insert(['case_id' => 'gdc-uuid-ilc', 'primary_diagnosis' => 'Lobular carcinoma, NOS']);
+        $named = Sample::forceCreate(['entity_submitter_id' => 'ILC-lobular-07', 'file_name' => 'ILC_lobular_carcinoma_07.svs',
+            'case_id' => $case, 'category_id' => $tumour, 'disease_subtype_id' => $ilc,
+            'storage_status' => 'available', 'wsi_remote_path' => 'slides/ILC_lobular_carcinoma_07.svs']);
+        $plain = Sample::forceCreate(['entity_submitter_id' => 'S-PLAIN', 'storage_status' => 'available', 'wsi_remote_path' => 'slides/b.svs']);
+        $this->preparedSlide((string) $named->id);
+        $this->preparedSlide((string) $plain->id);
+        $details = ['organ' => 'Breast', 'stain' => 'H&E', 'age' => 61, 'sex' => 'female', 'race' => 'white',
+                    'clinical_notes' => 'Site: Breast, upper outer quadrant. Obtained by core biopsy', 'status' => 'queued'];
+
+        $run = V2Diagnosis::create(['sample_id' => $named->id] + $details);
+        $this->assertSame([], app(\App\Services\V2DiagnoseRunner::class)->blindingLeaks($run), 'the organ alone is not a leak');
+        [$sent] = $this->promptsSentFor($run);
+        [$neutral] = $this->promptsSentFor(V2Diagnosis::create(['sample_id' => $plain->id] + $details));
+
+        // Word for word what a slide with no name and no diagnosis is sent.
+        $this->assertSame($neutral, $sent);
+        // Nothing the model can read in its folder names the slide or its diagnosis
+        // (its prompt is the template, compared above; its helper is the platform's).
+        $dir = app(\App\Services\V2DiagnoseRunner::class)->runDir($run);
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $f) {
+            $rel = str_replace('\\', '/', substr($f->getPathname(), strlen($dir) + 1));
+            if ($rel === 'prompt.md' || str_starts_with($rel, 'tools/')) {
+                continue;
+            }
+            $this->assertDoesNotMatchRegularExpression('/lobular|ILC|gdc-uuid/i', file_get_contents($f->getPathname()), $rel);
+        }
+        $tiling = json_decode(file_get_contents("{$dir}/tiling.json"), true);
+        $this->assertSame("{$run->id}.svs", basename($tiling['slide_file']), 'the slide copy is named by run');
+    }
+
+    public function test_case_details_naming_a_diagnosis_are_refused_without_false_positives_on_organs(): void
+    {
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $db = \Illuminate\Support\Facades\DB::table(...);
+        $tumour = $db('categories')->insertGetId(['label_en' => 'tumor']);
+        $db('categories')->insert(['label_en' => 'Lung']);                       // a category called after its organ
+        $db('categories')->insert(['label_en' => 'normal']);
+        $db('disease_subtypes')->insert(['category_id' => $tumour, 'name' => 'Breast Invasive Carcinoma']);
+        $idc = $db('disease_subtypes')->insertGetId(['category_id' => $tumour, 'name' => 'IDC']);
+        foreach (['Breast', 'Lung', 'Lymph', 'Head & Neck', 'Soft tissue', 'Adrenal gland'] as $o) {
+            $db('organs')->insert(['name' => $o]);
+        }
+        $db('stains')->insert(['name' => 'Hematoxylin & Eosin']);
+        $case = $db('cases')->insertGetId(['case_id' => 'gdc-uuid-idc']);
+        $db('clinical_slide_case_information')->insert(['case_id' => 'gdc-uuid-idc', 'primary_diagnosis' => 'Infiltrating duct carcinoma, NOS']);
+        $s = Sample::forceCreate(['entity_submitter_id' => 'S-9', 'case_id' => $case, 'category_id' => $tumour, 'disease_subtype_id' => $idc]);
+        $leaks = fn (array $a) => $runner->blindingLeaks(V2Diagnosis::create($a + ['sample_id' => $s->id, 'organ' => 'Breast',
+            'stain' => 'H&E', 'status' => 'queued']));
+
+        // Organ and stain are always sent, so always checked; race and notes only once they are sent.
+        $this->assertContains('IDC', $leaks(['organ' => 'IDC']));
+        $this->assertSame([], $leaks(['clinical_notes' => 'known lobular carcinoma']), 'not sent, so not a leak');
+        config(['v2_diagnose.clinical_context.send' => true]);
+
+        // The recorded primary diagnosis, as a phrase and by its words, in any case.
+        $this->assertContains('Infiltrating duct carcinoma', $leaks(['clinical_notes' => 'infiltrating duct carcinoma, left']));
+        $this->assertContains('duct', $leaks(['clinical_notes' => 'palpable mass near the DUCT']));
+        // Diagnosis words and codes, wherever they are typed.
+        $this->assertContains('lobular', $leaks(['clinical_notes' => 'known Lobular, re-excision']));
+        $this->assertContains('IDC', $leaks(['clinical_notes' => 'r/o idc']));
+        $this->assertContains('DCIS', $leaks(['race' => 'dcis']));
+        $this->assertContains('ILC', $leaks(['organ' => 'Breast ILC']));
+        $this->assertContains('IDC', $leaks(['organ' => 'IDC']));
+        $this->assertContains('IDC', $leaks(['stain' => 'H&E (IDC)']));
+        $this->assertContains('carcinoma', $leaks(['clinical_notes' => 'Carcinoma suspected']));
+        $this->assertContains('lymphoma', $leaks(['organ' => 'Lymph', 'clinical_notes' => 'rule out lymphoma']));
+        // Every disease name the archive knows, not only this slide's.
+        $this->assertContains('Breast Invasive Carcinoma', $leaks(['clinical_notes' => 'breast invasive carcinoma']));
+        $this->assertContains('BRCA', $leaks(['clinical_notes' => 'from TCGA BRCA']));
+
+        // Organs and stains are never a leak, nor words that only contain a term.
+        foreach (['Breast', 'Lung', 'Lymph', 'Head & Neck', 'Soft tissue', 'Adrenal gland'] as $organ) {
+            $this->assertSame([], $leaks(['organ' => $organ, 'stain' => 'Hematoxylin & Eosin',
+                'clinical_notes' => 'Site: Breast, upper outer quadrant. Obtained by core biopsy']), $organ);
+        }
+        $this->assertSame([], $leaks(['clinical_notes' => 'BRCA1 carrier, mass 2.3 cm, lymph node sampled']));
+        $this->assertSame([], $leaks(['clinical_notes' => 'idcx-17, abnormality on imaging']));
     }
 
     public function test_only_the_live_prompt_and_files_in_experiments_can_be_prompts(): void

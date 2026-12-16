@@ -502,6 +502,16 @@ the database credentials and every other run's answer. Since 562ba5e/837f263:
   if any appear.
 - Evaluation batches run blind: organ and stain only. BRACS slides have no age
   or race and TCGA slides do, so demographics alone would reveal the archive.
+- Since 2026-12-16 no run sends age, sex, race or notes unless
+  `v2_diagnose.clinical_context.send` is on, and then only admin runs on
+  public-archive slides (`V2DiagnoseRunner::sendsClinicalContext`). The leak
+  check also refuses the case's GDC primary diagnosis (as a phrase and word by
+  word), every disease and category name in the archive, and diagnosis words
+  and codes (`V2DiagnoseRunner::DIAGNOSIS_TERMS`).
+- This file lived in `resources/prompts/` until 2026-12-16, where any `.md`
+  could be named as a prompt variant. It names real slides with their answers,
+  so it moved to `docs/v2-diagnose/`, and a variant must now be
+  `resources/prompts/experiments/<file>.md`.
 - Audit of runs #1–#32, from the CLI transcripts in
   `/var/lib/histo-claude/.claude/projects/`: no access outside a run folder.
 
