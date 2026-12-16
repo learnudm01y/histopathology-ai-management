@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore the newest encrypted backup into a temporary folder and check it
+Wants=network-online.target
+After=network-online.target mysql.service histo-backup.service
+
+[Service]
+Type=oneshot
+# Every database, the system snapshot, app/code and three archives at random.
+ExecStart=/usr/bin/python3 /usr/local/lib/histo-backup/restore_test.py
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+Nice=15
+CPUWeight=20
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=12h

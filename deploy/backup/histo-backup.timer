@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily backup of the server to Google Drive
+
+[Timer]
+# 01:30 UTC every day. Persistent: if the server was off at that time, the
+# missed backup runs as soon as it is back up.
+OnCalendar=*-*-* 01:30:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
