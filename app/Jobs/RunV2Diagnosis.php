@@ -242,10 +242,12 @@ class RunV2Diagnosis implements ShouldQueue
     }
 
     /**
-     * Refuse a portal run whose organ or stain the contract does not list
-     * (PortalOutcome::REFUSED_*: the portal is told unsupported_organ or
-     * unsupported_stain). The run's organ and stain are put in the
-     * contract's own names.
+     * Refuse a portal run whose organ or stain the contract does not list, or
+     * that has no stain at all: a sample is never analysed without its stain
+     * (owner's decision, 2026-12-16). PortalOutcome::REFUSED_*: the portal is told
+     * unsupported_organ or unsupported_stain (error UNSUPPORTED_STAIN or
+     * STAIN_REQUIRED). The run's organ and stain are put in the contract's
+     * own names. Admin runs never come here and keep "stain not provided".
      */
     private function admitPortalRun(V2Diagnosis $run): void
     {
@@ -255,8 +257,12 @@ class RunV2Diagnosis implements ShouldQueue
             throw new \RuntimeException(PortalOutcome::REFUSED_ORGAN . ' for Model C: ' . mb_substr((string) $run->organ, 0, 100));
         }
         $given = trim((string) $run->stain);
-        $stain = $given !== '' ? $contract->stain($organ, $given) : null;
-        if ($given !== '' && ! $stain) {
+        if ($given === '') {
+            throw new \RuntimeException(PortalOutcome::REFUSED_NO_STAIN . " for {$organ['display_name']}: "
+                . 'a portal run is never read without its stain.');
+        }
+        $stain = $contract->stain($organ, $given);
+        if (! $stain) {
             throw new \RuntimeException(PortalOutcome::REFUSED_STAIN . " for {$organ['display_name']}: " . mb_substr($given, 0, 100));
         }
         if ($run->organ !== $organ['engine_organ'] || $run->stain !== $stain) {

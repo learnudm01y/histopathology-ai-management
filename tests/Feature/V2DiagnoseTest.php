@@ -1511,6 +1511,39 @@ class V2DiagnoseTest extends TestCase
         $this->assertNoClinicalData($prompt, 'portal run, switch on');
     }
 
+    public function test_a_portal_run_without_a_stain_is_refused_and_an_admin_run_is_still_read(): void
+    {
+        // A sample is never analysed without its stain (owner's decision, 2026-12-16). The API
+        // refuses such a request; a portal run that reaches the job without one anyway is
+        // refused before any work, even with its slide prepared, and never read as
+        // "stain not provided".
+        Queue::fake();
+        $runner = $this->partialMock(\App\Services\V2DiagnoseRunner::class, function ($m) {
+            $m->shouldNotReceive('buildPrompt');
+            $m->shouldNotReceive('claude');
+        });
+        $outcome = app(\App\Services\DemoPortal\PortalOutcome::class);
+        foreach (['P-3' => null, 'P-4' => '', 'P-5' => '   '] as $ref => $stain) {
+            $run = V2Diagnosis::create(['origin' => 'portal', 'external_ref' => $ref, 'organ' => 'Breast',
+                                        'stain' => $stain, 'status' => 'queued', 'patches' => 3]);
+            $this->preparedSlide("run-{$run->id}");
+            (new RunV2Diagnosis($run->id))->handle($runner);
+            $run->refresh();
+            $this->assertSame('failed', $run->status, $ref);
+            $this->assertStringStartsWith(\App\Services\DemoPortal\PortalOutcome::REFUSED_NO_STAIN, (string) $run->error);
+            $this->assertNull($run->prompt, "{$ref}: no prompt was built");
+            $this->assertSame(['result_state' => 'not_analyzed', 'not_analyzed_reason' => 'unsupported_stain',
+                               'error' => \App\Services\DemoPortal\PortalOutcome::error('STAIN_REQUIRED')], $outcome->state($run));
+        }
+
+        // An admin run is unchanged: without a stain it is read, and the engine is told so.
+        $admin = V2Diagnosis::create(['organ' => 'Breast', 'status' => 'queued', 'patches' => 3]);
+        $this->assertSame('admin', $admin->fresh()->origin);
+        $this->preparedSlide("run-{$admin->id}");
+        [$prompt] = $this->promptsSentFor($admin);
+        $this->assertStringContainsString('Stain: not provided', $prompt);
+    }
+
     public function test_a_slide_named_after_its_diagnosis_leaks_nothing_to_the_model(): void
     {
         Queue::fake();

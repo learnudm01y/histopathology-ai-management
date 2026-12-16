@@ -8,9 +8,10 @@
 | What Model C (the V2 Diagnose engine: app/Services/V2DiagnoseRunner.php and
 | resources/prompts/v2_diagnose.md) really reads, in the portal's terms. The
 | portal fetches it from GET /api/v1/demo-portal/capabilities (also
-| /api/v1/demo/capabilities) and must not offer an organ for analysis unless
-| it is listed here with supported: true. Explained in
-| docs/portal/MODEL_C_CONTRACT.md — read that before changing anything here.
+| /api/v1/demo/capabilities) and must not send a slide for analysis unless
+| its organ is listed here with supported: true (which organs users see is
+| the portal admin's choice). Explained in docs/portal/MODEL_C_CONTRACT.md —
+| read that before changing anything here.
 |
 | Built from the code, 2026-12-16:
 |   - The engine is one prompt for every organ. It names its diagnosis codes
@@ -29,7 +30,7 @@
 
 return [
 
-    'contract_version' => '2026-12-16.1',
+    'contract_version' => '2026-12-16.2',
 
     'engine' => [
         'code' => 'model_c',
@@ -53,8 +54,10 @@ return [
     ],
 
     // Stains the engine reads, with the spellings accepted for each. A portal
-    // request names one of these or leaves the stain out; anything else is
-    // refused (UNSUPPORTED_STAIN). Matching ignores case and spaces.
+    // request must name one of these: a sample is never analysed without its
+    // stain (owner's decision, 2026-12-16), so a request with no stain is refused
+    // (STAIN_REQUIRED), and so is any other stain (UNSUPPORTED_STAIN).
+    // Matching ignores case and spaces.
     'stains' => [
         'H&E' => ['h&e', 'he', 'h and e', 'h & e', 'hematoxylin & eosin', 'hematoxylin and eosin',
                   'haematoxylin & eosin', 'haematoxylin and eosin'],
@@ -192,9 +195,10 @@ return [
         ],
 
         // In the portal catalog, never run or scored here. Not merged with this
-        // site's "Bowel" (see open_questions): it is its own entry until the owner
-        // decides, and stays unavailable for analysis until outputs are defined
-        // and a scored run exists.
+        // site's "Bowel": Model C analyses neither, so it stays its own entry and
+        // unavailable for analysis until outputs are defined and a scored run
+        // exists. Whether users see it is the portal admin's choice; its slides
+        // are never sent here.
         'colon' => [
             'catalog_codes' => ['colon'],
             'display_name'  => 'Colon',
@@ -206,11 +210,22 @@ return [
         ],
     ],
 
+    /*
+    | Decided by the owner on 2026-12-16 (docs/portal/MODEL_C_CONTRACT.md, section 7),
+    | so no longer open questions:
+    |   - A sample is never analysed without its stain. A request with no stain
+    |     is refused with 422 STAIN_REQUIRED and nothing is created; a portal
+    |     run that reaches the job without one is refused too.
+    |   - Organ visibility is the portal admin's choice: the portal admin may
+    |     show or hide every organ of the Main Server catalog. An organ Model C
+    |     does not analyse (supported: false, or not listed) may be shown to
+    |     users, but its slides are never sent here.
+    |   - Colon and Bowel: closed by the decision above. Model C analyses
+    |     neither, so nothing is merged here: colon stays its own entry, not
+    |     supported, and showing either is the portal admin's choice.
+    */
     'open_questions' => [
-        'Colon and Bowel: the portal catalog has "colon"; this server\'s organ list has "Bowel" and no "Colon". Are they one organ (one routing key, both catalog codes) or two? Until decided they are separate and colon is not supported.',
-        'A catalog organ Model C does not support (today: colon, and any organ added to the portal catalog later) is shown as not available and cannot be enabled. Should the portal hide it instead, and who decides when it becomes supported?',
         'NONDX (tissue not diagnostic) is reported as inconclusive, not as not_analyzed/poor_quality: the engine did read the slide. Confirm.',
         'Atypia (ADH, ALH, FEA), phyllodes, meningioma and SUSP are reported as suspicious. Confirm that the red band is wanted for them.',
-        'Missing stain: a request without a stain is accepted and the engine is told the stain was not provided. Should the portal always send H&E instead?',
     ],
 ];

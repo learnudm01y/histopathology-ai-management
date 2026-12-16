@@ -250,7 +250,7 @@ class DemoPortalApiTest extends TestCase
         $this->assertSame(array_keys($doc), array_keys($this->api()->getJson('/api/v1/demo/capabilities')->assertOk()->json()));
 
         $this->assertSame(['contract_version', 'generated_at', 'engine', 'organs', 'open_questions'], array_keys($doc));
-        $this->assertSame('2026-12-16.1', $doc['contract_version']);
+        $this->assertSame('2026-12-16.2', $doc['contract_version']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $doc['generated_at']);
         $this->assertSame(['code', 'display_name', 'engine_version', 'system_version'], array_keys($doc['engine']));
         $this->assertSame(['model_c', 'Model C'], [$doc['engine']['code'], $doc['engine']['display_name']]);
@@ -275,7 +275,15 @@ class DemoPortalApiTest extends TestCase
         $this->assertSame(['colon'], $organs['colon']['catalog_codes']);
         $this->assertSame([], $organs['colon']['outputs']);
         $this->assertFalse($organs->flatMap(fn ($o) => $o['catalog_codes'])->contains('bowel'));
-        $this->assertNotEmpty($doc['open_questions']);
+        // Decided on 2026-12-16 and no longer open: stain is required, organ visibility is
+        // the portal admin's choice, colon and bowel are not merged. Two questions remain.
+        $this->assertCount(2, $doc['open_questions']);
+        $this->assertStringStartsWith('NONDX (tissue not diagnostic)', $doc['open_questions'][0]);
+        $this->assertStringStartsWith('Atypia (ADH, ALH, FEA)', $doc['open_questions'][1]);
+        $this->assertStringContainsString('red band', $doc['open_questions'][1]);
+        foreach ($doc['open_questions'] as $q) {
+            $this->assertDoesNotMatchRegularExpression('/colon|bowel|stain|hide|catalog/i', $q);
+        }
 
         // The provider never shows, not even in the engine version.
         $this->assertDoesNotMatchRegularExpression('/claude|anthropic|opus|sonnet/i', json_encode($doc));
@@ -309,7 +317,7 @@ class DemoPortalApiTest extends TestCase
         $send('R1', 'colon', 'H&E')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_ORGAN');
         $send('R2', 'bowel', 'H&E')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_ORGAN');
         $send('R3', 'Breast IDC', 'H&E')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_ORGAN');
-        $send('R4', 'kidney', null)->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_ORGAN');
+        $send('R4', 'kidney', 'H&E')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_ORGAN');
         $send('R5', 'breast', 'lobular carcinoma')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_STAIN');
         $send('R6', 'breast', 'Ki67')->assertStatus(422)->assertJsonPath('error.code', 'UNSUPPORTED_STAIN');
         // Free text that is not even a stain name never gets as far as the lists.
@@ -322,9 +330,46 @@ class DemoPortalApiTest extends TestCase
         // Accepted spellings become the contract's own names.
         $send('OK1', 'Breast', 'hematoxylin and eosin')->assertStatus(202);
         $send('OK2', 'LUNG', 'he')->assertStatus(202);
-        $send('OK3', 'prostate', null)->assertStatus(202);
-        $this->assertSame([['Breast', 'H&E'], ['Lung', 'H&E'], ['Prostate', null]],
+        $send('OK3', 'prostate', 'H & E')->assertStatus(202);
+        $this->assertSame([['Breast', 'H&E'], ['Lung', 'H&E'], ['Prostate', 'H&E']],
             V2Diagnosis::orderBy('id')->get()->map(fn ($r) => [$r->organ, $r->stain])->all());
+    }
+
+    public function test_a_request_without_a_stain_is_refused_and_nothing_is_created(): void
+    {
+        // A sample is never analysed without its stain (owner's decision, 2026-12-16).
+        Queue::fake();
+        $slide = $this->handoff . '/DM-1/slide.svs';
+        $message = \App\Services\DemoPortal\PortalOutcome::ERRORS['STAIN_REQUIRED'][1];
+        $bodies = [
+            'missing' => ['reference' => 'S1', 'organ' => 'breast', 'slide_path' => $slide],
+            'null'    => ['reference' => 'S2', 'organ' => 'breast', 'stain' => null, 'slide_path' => $slide],
+            'empty'   => ['reference' => 'S3', 'organ' => 'breast', 'stain' => '', 'slide_path' => $slide],
+            'blank'   => ['reference' => 'S4', 'organ' => 'breast', 'stain' => '   ', 'slide_path' => $slide],
+            // Refused for the missing stain whatever else the request says.
+            'organ'   => ['reference' => 'S5', 'organ' => 'kidney', 'slide_path' => $slide],
+        ];
+        foreach ($bodies as $body) {
+            $this->api()->postJson('/api/v1/demo/analyses', $body)->assertStatus(422)
+                ->assertJsonPath('error.code', 'STAIN_REQUIRED')
+                ->assertJsonPath('error.message', $message);
+        }
+        $this->assertSame(0, V2Diagnosis::count());
+        Queue::assertNothingPushed();
+
+        // The service refuses it too, so no other caller can start a run without one.
+        $analyses = app(\App\Services\DemoPortal\DemoAnalyses::class);
+        foreach ([null, '', '  '] as $stain) {
+            $this->assertSame([null, null, 'STAIN_REQUIRED'], $analyses->admit('breast', $stain));
+        }
+
+        // A reference already started, sent again without its stain, is refused as well
+        // and starts nothing more.
+        $this->submit('DM-1')->assertStatus(202);
+        $this->api()->postJson('/api/v1/demo/analyses', ['reference' => 'DM-1', 'organ' => 'breast', 'slide_path' => $slide])
+            ->assertStatus(422)->assertJsonPath('error.code', 'STAIN_REQUIRED');
+        $this->assertSame(1, V2Diagnosis::count());
+        Queue::assertPushed(RunV2Diagnosis::class, 1);
     }
 
     /** A finished portal run with an export in place, as scripts/portal_export.py writes it. */
@@ -422,6 +467,7 @@ class DemoPortalApiTest extends TestCase
             ['F4', 'Not enough disk space to prepare this slide: it needs about 3.1 GB', 'SERVICE_UNAVAILABLE', 'service_unavailable'],
             ['F5', 'Refused: unsupported organ for Model C: Colon', 'UNSUPPORTED_ORGAN', 'unsupported_organ'],
             ['F6', 'Refused: unsupported stain for Breast: Ki67', 'UNSUPPORTED_STAIN', 'unsupported_stain'],
+            ['F8', 'Refused: no stain for Breast: a portal run is never read without its stain.', 'STAIN_REQUIRED', 'unsupported_stain'],
             ['F7', 'The analysis result did not pass validation: region R3 is off its tile', 'ANALYSIS_FAILED', 'analysis_failed'],
         ];
         foreach ($cases as [$ref, $error, $code, $reason]) {
@@ -478,6 +524,19 @@ class DemoPortalApiTest extends TestCase
         (new RunV2Diagnosis($ihc->id))->handle($runner);
         $this->assertSame('failed', $ihc->fresh()->status);
         $this->api()->getJson('/api/v1/demo/analyses/J2')->assertJsonPath('data.not_analyzed_reason', 'unsupported_stain');
+
+        // A portal run with no stain is never read: refused before any work, never "stain not provided".
+        foreach (['J3' => null, 'J4' => '', 'J5' => '   '] as $ref => $stain) {
+            $bare = $this->portalRun(['external_ref' => $ref, 'organ' => 'Breast', 'stain' => $stain]);
+            (new RunV2Diagnosis($bare->id))->handle($runner);
+            $this->assertSame('failed', $bare->fresh()->status, $ref);
+            $this->assertNull($bare->fresh()->prompt, "{$ref}: no prompt was built");
+            $this->assertStringStartsWith(\App\Services\DemoPortal\PortalOutcome::REFUSED_NO_STAIN, $bare->fresh()->error);
+            $this->api()->getJson("/api/v1/demo/analyses/{$ref}/result")->assertOk()
+                ->assertJsonPath('data.result_state', 'not_analyzed')
+                ->assertJsonPath('data.not_analyzed_reason', 'unsupported_stain')
+                ->assertJsonPath('data.error.code', 'STAIN_REQUIRED');
+        }
 
         // Timings are recorded on the way out, too.
         $f = $ihc->fresh();

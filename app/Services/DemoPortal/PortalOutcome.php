@@ -26,15 +26,17 @@ class PortalOutcome
     public const ERRORS = [
         'UNSUPPORTED_ORGAN'   => ['unsupported_organ', 'Model C does not analyse this organ.'],
         'UNSUPPORTED_STAIN'   => ['unsupported_stain', 'Model C does not analyse this stain for this organ.'],
+        'STAIN_REQUIRED'      => ['unsupported_stain', 'A slide is analysed only with its stain. Send the stain with the request.'],
         'POOR_QUALITY'        => ['poor_quality', 'The slide holds too little readable tissue to be analysed.'],
         'SLIDE_NOT_READABLE'  => ['poor_quality', 'The slide could not be read.'],
         'SERVICE_UNAVAILABLE' => ['service_unavailable', 'The analysis service was not available. Submit the slide again later.'],
         'ANALYSIS_FAILED'     => ['analysis_failed', 'The analysis could not be completed.'],
     ];
 
-    /** The prefix RunV2Diagnosis gives a portal run it refuses for its organ or stain. */
+    /** The prefix RunV2Diagnosis gives a portal run it refuses for its organ or stain, or for having no stain. */
     public const REFUSED_ORGAN = 'Refused: unsupported organ';
     public const REFUSED_STAIN = 'Refused: unsupported stain';
+    public const REFUSED_NO_STAIN = 'Refused: no stain';
 
     public function __construct(private readonly ModelCContract $contract) {}
 
@@ -48,6 +50,7 @@ class PortalOutcome
         return match (true) {
             str_starts_with($e, self::REFUSED_ORGAN) => 'UNSUPPORTED_ORGAN',
             str_starts_with($e, self::REFUSED_STAIN) => 'UNSUPPORTED_STAIN',
+            str_starts_with($e, self::REFUSED_NO_STAIN) => 'STAIN_REQUIRED',
             (bool) preg_match('/not readable|never became readable/i', $e) => 'SLIDE_NOT_READABLE',
             (bool) preg_match('/produced no tissue tiles/i', $e) => 'POOR_QUALITY',
             (bool) preg_match('/engine returned no result|hit your (session|usage|weekly|daily) limit|usage limit reached'

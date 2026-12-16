@@ -577,6 +577,8 @@ class V2DiagnoseRunner
 
         return strtr($tpl, [
             '{{ORGAN}}'    => $run->organ,
+            // Only an admin run reaches here without a stain: a portal run without
+            // one is refused first (RunV2Diagnosis::admitPortalRun).
             '{{STAIN}}'    => $run->stain ?: $unknown,
             '{{AGE}}'      => $clinical && $run->age !== null ? "{$run->age} years" : $unknown,
             '{{SEX}}'      => $clinical && $run->sex ? $run->sex : $unknown,

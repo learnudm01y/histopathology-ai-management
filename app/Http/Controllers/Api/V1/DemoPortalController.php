@@ -55,11 +55,16 @@ class DemoPortalController extends Controller
         }
         $in = $v->validated();
 
+        // A sample is never analysed without its stain (owner's decision, 2026-12-16):
+        // a request without one is refused before anything is looked up or created.
+        if (trim((string) ($in['stain'] ?? '')) === '') {
+            return $this->error('STAIN_REQUIRED', PortalOutcome::error('STAIN_REQUIRED')['message'], 422);
+        }
         if ($run = $this->analyses->find($in['reference'])) {
             return response()->json(['data' => $this->analyses->status($run)], 200);
         }
         // Only what the contract lists goes to the engine; the text sent never does.
-        [$organ, $stain, $refused] = $this->analyses->admit($in['organ'], $in['stain'] ?? null);
+        [$organ, $stain, $refused] = $this->analyses->admit($in['organ'], $in['stain']);
         if ($refused) {
             return $this->error($refused, PortalOutcome::error($refused)['message'], 422);
         }

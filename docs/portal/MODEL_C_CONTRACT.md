@@ -4,7 +4,7 @@ What Model C (the V2 Diagnose engine on this server) really reads, what it can
 answer, and what the demo portal receives about every analysis. The portal
 follows this document; this server enforces it.
 
-- Contract version: `2026-12-16.1`
+- Contract version: `2026-12-16.2`
 - Source of truth: `config/model_c_contract.php`
 - Served by: `App\Services\DemoPortal\ModelCContract`, result fields by
   `App\Services\DemoPortal\PortalOutcome`
@@ -21,7 +21,7 @@ refused (401). The response is the bare contract object (no `data` envelope):
 
 ```json
 {
-  "contract_version": "2026-12-16.1",
+  "contract_version": "2026-12-16.2",
   "generated_at": "2026-12-16T20:00:00Z",
   "engine": {"code": "model_c", "display_name": "Model C",
              "engine_version": "v2.0+m1a2b3c4d", "system_version": "0f4ffa9d9b90"},
@@ -62,16 +62,24 @@ lung and prostate batch of runs #56-#115).
 - `colon` is in the portal catalog (hcma-ai `OrganCatalogSeeder`) but Model C
   has never been run or scored on colon, and no outputs are defined for it, so
   it is listed with `supported: false`. This server's organ list calls the
-  organ "Bowel"; it is **not** merged with colon (see open questions).
+  organ "Bowel"; it is **not** merged with colon: Model C analyses neither
+  (owner's decision of 2026-12-16, section 7).
 - Any other organ (kidney, liver, bowel, ...) is not in the contract at all.
-- Rule for the portal: an organ in its catalog that is missing from `organs`,
-  or listed with `supported: false`, is shown as not available for analysis
-  and cannot be enabled for users.
+- Rule for the portal (owner's decision of 2026-12-16): which organs users see
+  is the portal admin's choice. The portal admin may show or hide every organ
+  of the Main Server catalog, including one that is missing from `organs` or
+  listed with `supported: false`. Such an organ may be shown to users, but its
+  slides are **never sent** to this server for analysis; if one is sent anyway
+  it is refused with 422 `UNSUPPORTED_ORGAN` and nothing is created.
 
 Stains: only H&E. Accepted spellings: `H&E`, `HE`, `H and E`, `H & E`,
 `Hematoxylin & Eosin`, `Hematoxylin and Eosin`, and the `Haematoxylin` forms
-(case ignored). A request may leave the stain out; the engine is then told the
-stain was not provided.
+(case ignored). **The stain is required** (owner's decision of 2026-12-16: a
+sample is never analysed without its stain). A request with no stain (the
+field missing, null or blank) is refused with 422 `STAIN_REQUIRED` and nothing
+is created or queued; a portal run that reaches the engine's job without a
+stain is refused there too and ends `not_analyzed` (section 4.2). The engine is
+never told "stain not provided" for a portal run.
 
 `model_version` is the same for every organ, because one engine and one
 prompt read them all: `<engine_version>/p<prompt_version>`.
@@ -191,17 +199,20 @@ log is ever sent.
 |---|---|---|---|
 | UNSUPPORTED_ORGAN | unsupported_organ | the organ is not supported (refused at submission with 422, or at the start of the run if the contract changed in between) | Model C does not analyse this organ. |
 | UNSUPPORTED_STAIN | unsupported_stain | the stain is not listed for the organ | Model C does not analyse this stain for this organ. |
+| STAIN_REQUIRED | unsupported_stain | no stain was given (refused at submission with 422, or at the start of the run for a run created without one) | A slide is analysed only with its stain. Send the stain with the request. |
 | POOR_QUALITY | poor_quality | tiling found no tissue on the slide | The slide holds too little readable tissue to be analysed. |
 | SLIDE_NOT_READABLE | poor_quality | the slide file could not be read | The slide could not be read. |
 | SERVICE_UNAVAILABLE | service_unavailable | the engine gave no result, its usage limit or access ended the call, the server ran out of disk space, or the slide's preparation waited too long | The analysis service was not available. Submit the slide again later. |
 | ANALYSIS_FAILED | analysis_failed | anything else (the result failed validation, an integrity check failed, a timeout) | The analysis could not be completed. |
 
-`POST /api/v1/demo/analyses` answers 422 with `error.code` UNSUPPORTED_ORGAN
-or UNSUPPORTED_STAIN and creates no run. Organ and stain are matched against
-the lists in section 2; the text the portal sent is never stored or sent to
-the engine, only the contract's own names. Organ is at most 64 characters of
-letters, digits, spaces, `-` and `_`; stain at most 40 of letters, digits,
-spaces, `&` and `-`; anything else is VALIDATION_FAILED.
+`POST /api/v1/demo/analyses` answers 422 with `error.code` STAIN_REQUIRED,
+UNSUPPORTED_ORGAN or UNSUPPORTED_STAIN and creates no run and queues nothing.
+A request with no stain is refused first, before the reference is looked up,
+whatever else it says (even a reference already submitted). Organ and stain
+are matched against the lists in section 2; the text the portal sent is never
+stored or sent to the engine, only the contract's own names. Organ is at most
+64 characters of letters, digits, spaces, `-` and `_`; stain at most 40 of
+letters, digits, spaces, `&` and `-`; anything else is VALIDATION_FAILED.
 
 ### 4.3 Confidence (one number, computed once here)
 
@@ -281,19 +292,32 @@ deployment never rewrites what an old result says.
 
 ## 7. Open questions for the owner
 
-1. **Colon and Bowel**: the portal catalog has `colon`; this server's organ list
-   has "Bowel" and no "Colon". One organ (one routing key listing both catalog
-   codes) or two? Until decided they stay separate and colon is not supported.
-2. **A catalog organ that is not supported** (today colon, and any organ the
-   portal catalog adds later): shown as not available and impossible to
-   enable. Should the portal hide it instead, and who decides when it becomes
-   supported?
-3. **NONDX** (tissue not diagnostic) is `inconclusive`, not `not_analyzed` /
+Served in `open_questions` (contract `2026-12-16.2`):
+
+1. **NONDX** (tissue not diagnostic) is `inconclusive`, not `not_analyzed` /
    `poor_quality`, because the engine did read the slide. Confirm.
-4. **Atypia, phyllodes, meningioma, Langerhans cell histiocytosis and SUSP**
+2. **Atypia, phyllodes, meningioma, Langerhans cell histiocytosis and SUSP**
    are `suspicious` (red). Confirm the red band is wanted for them.
-5. **Missing stain**: a request without a stain is accepted and the engine is
-   told "not provided". Should the portal always send H&E instead?
+
+### Decided by the owner on 2026-12-16
+
+These were open questions in contract `2026-12-16.1` and are no longer served
+in `open_questions`:
+
+- **Stain is required.** A sample is never analysed without its stain. A
+  request with no stain (missing, null or blank) is refused with 422
+  `STAIN_REQUIRED` and nothing is created or queued. A portal run that reaches
+  the job (`RunV2Diagnosis`) without a stain is refused before any work is done
+  and reported `not_analyzed` / `unsupported_stain` with error
+  `STAIN_REQUIRED`. Admin research runs on this server are unchanged.
+- **Organ visibility is the portal admin's choice.** The portal admin can show
+  or hide every organ of the Main Server catalog. Organs Model C does not
+  analyse may be shown to users, but their slides are never sent for analysis.
+  Who may switch an organ to `supported: true` is unchanged: only this
+  contract does, under the rules of section 6.
+- **Colon and Bowel** are not merged. Model C analyses neither; `colon` stays
+  its own entry with `supported: false`, and whether either is shown to users
+  is the portal admin's choice like any other organ.
 
 ## 8. How the contract was built
 

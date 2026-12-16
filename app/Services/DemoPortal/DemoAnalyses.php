@@ -69,19 +69,21 @@ class DemoAnalyses
 
     /**
      * The organ and stain a request names, as the contract names them:
-     * [organ entry, canonical stain or null, error code or null]. Anything
-     * not on the contract's lists is refused, never passed on as text.
+     * [organ entry, canonical stain, null] when both are admitted, else
+     * [.., .., error code]. Anything not on the contract's lists is refused,
+     * never passed on as text. A sample is never analysed without its stain
+     * (owner's decision, 2026-12-16): no stain is STAIN_REQUIRED.
      *
      * @return array{0: ?array, 1: ?string, 2: ?string}
      */
     public function admit(string $organ, ?string $stain): array
     {
+        if ($stain === null || trim($stain) === '') {
+            return [null, null, 'STAIN_REQUIRED'];
+        }
         $o = $this->contract->supportedOrgan($organ);
         if (! $o) {
             return [null, null, 'UNSUPPORTED_ORGAN'];
-        }
-        if ($stain === null || trim($stain) === '') {
-            return [$o, null, null];
         }
         $canonical = $this->contract->stain($o, $stain);
         return $canonical ? [$o, $canonical, null] : [$o, null, 'UNSUPPORTED_STAIN'];
@@ -93,7 +95,7 @@ class DemoAnalyses
      *
      * @return array{0: V2Diagnosis, 1: bool} the run, and whether it is new
      */
-    public function submit(string $reference, string $slide, array $organ, ?string $stain): array
+    public function submit(string $reference, string $slide, array $organ, string $stain): array
     {
         if ($run = $this->find($reference)) {
             return [$run, false];
