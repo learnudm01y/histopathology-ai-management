@@ -103,7 +103,8 @@ RunPod pods (F11), the RunPod key in a URL (F10), and published privacy statemen
 **Acceptance.** Inspection of the actual outgoing requests.
 
 **Done in code.**
-- Portal: the request to the main server is exactly `{reference, slide_path, organ, stain?}` (P0-D tests compare the
+- Portal: the request to the main server is exactly `{reference, slide_path, organ, stain}` (stain is required since
+  2026-12-16: without one the portal sends nothing and the main server answers 422 `STAIN_REQUIRED`) (P0-D tests compare the
   whole body with synthetic age, sex, race and notes in the input). The portal collects no clinical fields for analysis.
 - Main server: `nasr/server` 66625b9 (above). The type check never had clinical fields.
 - Backups: under the proposal, databases holding clinical fields (`histo_training`) leave only encrypted with the
