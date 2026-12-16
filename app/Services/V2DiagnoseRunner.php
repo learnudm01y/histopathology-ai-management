@@ -544,20 +544,42 @@ class V2DiagnoseRunner
         return substr((string) sha1_file($this->promptFile($run)), 0, 10);
     }
 
+    /**
+     * Whether a run's age, sex, race and notes may be sent to the model. Never
+     * by default: the backend sends no clinical data (portal lift condition 4).
+     * Only with config v2_diagnose.clinical_context.send on, and then only for
+     * an admin research run on a slide from a public archive (a sample filed
+     * under an imported case) — never for a portal run, an upload or a slide
+     * given by path.
+     */
+    public function sendsClinicalContext(V2Diagnosis $run): bool
+    {
+        if (! config('v2_diagnose.clinical_context.send', false)) {
+            return false;
+        }
+        if (($run->origin ?? 'admin') !== 'admin' || ! $run->sample_id) {
+            return false;
+        }
+        $s = $run->sample;
+        return $s !== null && ! empty($s->case_id);
+    }
+
     public function buildPrompt(V2Diagnosis $run): string
     {
         $tpl = (string) file_get_contents($this->promptFile($run));
         $mpp = (float) ($run->target_mpp ?: config('v2_diagnose.tiling.target_mpp'));
         $px = (int) ($run->patch_size ?: config('v2_diagnose.tiling.patch_size'));
         $unknown = 'not provided';
+        // Age, sex, race and notes stay on this site unless sendsClinicalContext() allows them.
+        $clinical = $this->sendsClinicalContext($run);
 
         return strtr($tpl, [
             '{{ORGAN}}'    => $run->organ,
             '{{STAIN}}'    => $run->stain ?: $unknown,
-            '{{AGE}}'      => $run->age !== null ? "{$run->age} years" : $unknown,
-            '{{SEX}}'      => $run->sex ?: $unknown,
-            '{{RACE}}'     => $run->race ?: $unknown,
-            '{{NOTES}}'    => $run->clinical_notes ? str_replace("\n", ' ', $run->clinical_notes) : 'none',
+            '{{AGE}}'      => $clinical && $run->age !== null ? "{$run->age} years" : $unknown,
+            '{{SEX}}'      => $clinical && $run->sex ? $run->sex : $unknown,
+            '{{RACE}}'     => $clinical && $run->race ? $run->race : $unknown,
+            '{{NOTES}}'    => $clinical && $run->clinical_notes ? str_replace("\n", ' ', $run->clinical_notes) : 'none',
             '{{TILES}}'    => (string) $run->patches,
             '{{PATCH_PX}}' => (string) $px,
             '{{PATCH_UM}}' => (string) round($px * $mpp),

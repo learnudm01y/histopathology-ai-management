@@ -41,6 +41,17 @@ return [
         'home'      => env('V2_CLAUDE_HOME'),
     ],
 
+    // ── Clinical context sent to the model ──────────────────────────────
+    // Age, sex, race and the requester's notes are kept with a run but are not
+    // sent to the model: its prompt says "not provided" (portal lift condition
+    // 4: no clinical data leaves the backend). Turning this on sends them only
+    // for admin research runs on public-archive slides (a sample filed under an
+    // imported case), never for a portal run, an upload or a slide given by
+    // path (V2DiagnoseRunner::sendsClinicalContext).
+    'clinical_context' => [
+        'send' => (bool) env('V2_SEND_CLINICAL_CONTEXT', false),
+    ],
+
     // ── Python (the same interpreter patch extraction uses) ─────────────
     'python' => env('V2_PYTHON', env('PYTHON_PATH', 'python3')),
 

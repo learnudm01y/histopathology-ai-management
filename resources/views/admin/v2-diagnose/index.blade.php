@@ -353,6 +353,8 @@
 
   <div class="v2-card v2-card-ctx">
     <h3>2 · Clinical context</h3>
+    {{-- No clinical data leaves the backend by default (V2DiagnoseRunner::sendsClinicalContext). --}}
+    <div class="v2-hint" id="ctxPolicy">@if (config('v2_diagnose.clinical_context.send'))Age, sex, race and notes are sent to the AI model only for slides from a public archive.@else Age, sex, race and notes are kept with the run; they are not sent to the AI model.@endif</div>
     <div class="v2-wait" id="ctxWait" hidden>Pick a slide on the right — whatever the archive holds about the patient is filled in here.</div>
     <div class="v2-knownbox" id="knownBox" hidden></div>
     <div class="v2-row">

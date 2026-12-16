@@ -433,7 +433,9 @@ class V2DiagnoseTest extends TestCase
             'slide_height' => 42719, 'status' => 'queued']);
         $p = app(\App\Services\V2DiagnoseRunner::class)->buildPrompt($run);
 
-        foreach (['Organ: Breast', 'Stain: H&E', 'Age: 58 years', 'Sex: female', 'Race / ancestry: not provided',
+        // No clinical data leaves the backend: age and sex are kept with the run, not sent.
+        foreach (['Organ: Breast', 'Stain: H&E', 'Age: not provided', 'Sex: not provided', 'Race / ancestry: not provided',
+                  'Notes from the requester: none',
                   '73 tiles', '952 µm', 'at most 5 lines', '1000 × 1000', 'diagnosis_code', 'in English'] as $needle) {
             $this->assertStringContainsString($needle, $p);
         }
@@ -1414,6 +1416,94 @@ class V2DiagnoseTest extends TestCase
         $this->assertStringContainsString('true lumens in N of M invasive zoom areas', $tpl);
         // The nest rule flipped IDC to ILC in both readings (#207, #209) and stays withdrawn.
         $this->assertStringNotContainsString('not by its outline', $tpl);
+    }
+
+    // ── What reaches the model (portal lift conditions; docs/portal/MODEL_C_CONTRACT.md) ──
+
+    /** The prompt each analysis of $run is sent, through the job, with the model mocked. */
+    private function promptsSentFor(V2Diagnosis $run, bool $analyseOnly = false): array
+    {
+        $prompts = [];
+        $runner = $this->partialMock(\App\Services\V2DiagnoseRunner::class, function ($m) use (&$prompts) {
+            $m->shouldReceive('claude')->andReturnUsing(function ($run, $prompt) use (&$prompts) {
+                $prompts[] = $prompt;
+                return ['result' => 'DONE', 'session_id' => 's1'];
+            });
+            $m->shouldReceive('finalize')->andReturn(['ok' => true, 'diagnosis_code' => 'NORMAL', 'diagnosis' => 'NORMAL — x',
+                'summary' => "NORMAL — x\n2\n3\n4\n5", 'confidence' => 0.9, 'regions' => 0, 'warnings' => []]);
+        });
+        $this->partialMock(\App\Services\DemoPortal\DemoAnalyses::class, fn ($m) => $m->shouldReceive('export')->andReturn(''));
+        (new RunV2Diagnosis($run->id, 0, $analyseOnly))->handle($runner);
+        $this->assertSame('completed', $run->fresh()->status, (string) $run->fresh()->error);
+        return $prompts;
+    }
+
+    private function assertNoClinicalData(string $prompt, string $why): void
+    {
+        foreach (['Age: not provided', 'Sex: not provided', 'Race / ancestry: not provided', 'Notes from the requester: none'] as $n) {
+            $this->assertStringContainsString($n, $prompt, $why);
+        }
+        foreach (['58 years', 'female', 'Hawaiian', 'outer quadrant'] as $v) {
+            $this->assertStringNotContainsStringIgnoringCase($v, $prompt, $why);
+        }
+    }
+
+    public function test_no_clinical_data_reaches_the_model_unless_allowed_for_an_archive_research_run(): void
+    {
+        Queue::fake();
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        $case = \Illuminate\Support\Facades\DB::table('cases')->insertGetId(['case_id' => 'gdc-uuid-1', 'submitter_id' => 'C-1']);
+        $archive = Sample::forceCreate(['entity_submitter_id' => 'S-ARCHIVE', 'case_id' => $case]);
+        $upload = Sample::forceCreate(['entity_submitter_id' => 'S-UPLOAD']);
+        $clinical = ['age' => 58, 'sex' => 'female', 'race' => 'Native Hawaiian', 'clinical_notes' => "Site: upper\nouter quadrant"];
+        $mk = fn (array $a) => V2Diagnosis::create($a + $clinical + ['organ' => 'Breast', 'stain' => 'H&E', 'status' => 'queued', 'patches' => 3]);
+
+        $admin = $mk(['sample_id' => $archive->id]);
+        $uploaded = $mk(['sample_id' => $upload->id]);
+        $byPath = $mk([]);
+        $portal = $mk(['origin' => 'portal', 'external_ref' => 'P-1']);
+
+        // By default nothing clinical is sent, for any run.
+        foreach ([$admin, $uploaded, $byPath, $portal] as $run) {
+            $this->assertFalse($runner->sendsClinicalContext($run->fresh()));
+            $this->assertNoClinicalData($runner->buildPrompt($run->fresh()), "run #{$run->id}, default");
+        }
+
+        // With the switch on, only the admin research run on a public-archive slide sends them.
+        config(['v2_diagnose.clinical_context.send' => true]);
+        $p = $runner->buildPrompt($admin->fresh());
+        foreach (['Age: 58 years', 'Sex: female', 'Race / ancestry: Native Hawaiian', 'Notes from the requester: Site: upper outer quadrant'] as $n) {
+            $this->assertStringContainsString($n, $p);
+        }
+        foreach ([$uploaded, $byPath, $portal] as $run) {
+            $this->assertNoClinicalData($runner->buildPrompt($run->fresh()), "run #{$run->id}, switch on");
+        }
+    }
+
+    public function test_default_admin_runs_and_portal_runs_send_none_of_the_four_through_the_job(): void
+    {
+        Queue::fake();
+        // An admin run from the form, with all four filled in.
+        $s = $this->sample();
+        $this->preparedSlide((string) $s->id);
+        $this->actingAs($this->user)->post('/admin/v2-diagnose', ['source' => 'existing', 'sample_id' => $s->id,
+            'organ' => 'Breast', 'stain' => 'H&E', 'age' => 58, 'sex' => 'female', 'race' => 'Native Hawaiian',
+            'clinical_notes' => 'outer quadrant'])->assertSessionHasNoErrors();
+        $admin = V2Diagnosis::latest('id')->first();
+        $this->assertSame(58, $admin->age, 'kept with the run');
+        [$prompt] = $this->promptsSentFor($admin);
+        $this->assertNoClinicalData($prompt, 'admin run, default');
+        $this->assertNoClinicalData($admin->fresh()->prompt, 'the prompt kept with the run');
+
+        $this->get('/admin/v2-diagnose')->assertSee('they are not sent to the AI model');
+
+        // A portal run never sends them, even with the switch on and the fields filled in on this side.
+        config(['v2_diagnose.clinical_context.send' => true]);
+        $portal = V2Diagnosis::create(['origin' => 'portal', 'external_ref' => 'P-2', 'organ' => 'Breast', 'stain' => 'H&E',
+            'age' => 58, 'sex' => 'female', 'race' => 'Native Hawaiian', 'clinical_notes' => 'outer quadrant', 'status' => 'queued']);
+        $this->preparedSlide("run-{$portal->id}");
+        [$prompt] = $this->promptsSentFor($portal);
+        $this->assertNoClinicalData($prompt, 'portal run, switch on');
     }
 
     public function test_only_the_live_prompt_and_files_in_experiments_can_be_prompts(): void
