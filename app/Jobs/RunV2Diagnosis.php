@@ -48,8 +48,13 @@ class RunV2Diagnosis implements ShouldQueue
     {
         $this->onConnection(config('v2_diagnose.queue_connection'));
         // Demo portal runs have a queue of their own, which the workers serve first.
-        $this->onQueue(V2Diagnosis::whereKey($runId)->value('origin') === DemoAnalyses::ORIGIN
-            ? config('demo_portal.queue') : config('v2_diagnose.queue'));
+        $row = V2Diagnosis::whereKey($runId)->first(['origin', 'engine']);
+        $this->onQueue(match (true) {
+            $row?->origin === DemoAnalyses::ORIGIN => config('demo_portal.queue'),
+            // Diagnostic 3 (Codex) on a queue of its own: a Claude run never waits behind it, nor it behind one.
+            $row?->isCodex() ?? false => config('v2_diagnose.codex_queue', 'v3'),
+            default => config('v2_diagnose.queue'),
+        });
     }
 
     public function handle(V2DiagnoseRunner $runner): void
@@ -135,7 +140,9 @@ class RunV2Diagnosis implements ShouldQueue
             file_put_contents($runner->runDir($run) . '/prompt_version', $runner->promptVersion($run));
             // A run queued for a model comparison keeps the model it was given.
             // The versions it is read with are recorded now, for its result.
-            $model = $run->claude_model ?: config('v2_diagnose.claude.model');
+            // The engine's model: Claude's for V2 Diagnose, Codex's for Diagnostic 3
+            // ("codex" when the CLI's own default serves the run).
+            $model = $run->claude_model ?: ($run->defaultModel() ?: ($run->isCodex() ? 'codex' : null));
             $contract = app(ModelCContract::class);
             $run->update(['prompt' => $prompt, 'claude_model' => $model,
                           'engine_version' => $contract->engineVersion($model),
@@ -145,7 +152,7 @@ class RunV2Diagnosis implements ShouldQueue
             $sheets = (int) ceil($run->patches / 16);
             $runner->mark($run, 'survey', 'Sending the tiles to the AI analysis model', 0, $sheets);
 
-            $out = $runner->claude($run, $prompt);
+            $out = $runner->analyse($run, $prompt);
             $this->account($run, $out);
             if ($reset = $this->quotaReset($out)) {
                 $this->waitForQuota($run, $runner, $reset);
@@ -158,11 +165,11 @@ class RunV2Diagnosis implements ShouldQueue
             $runner->mark($run, 'finalising', 'Diagnosis received — checking it and converting it to slide coordinates');
             $final = $this->claudeEnding ? $this->unfinished() : $runner->finalize($run);
 
-            $attempts = (int) config('v2_diagnose.claude.repair_attempts', 2);
+            $attempts = (int) config($run->isCodex() ? 'v2_diagnose.codex.repair_attempts' : 'v2_diagnose.claude.repair_attempts', 2);
             for ($i = 1; empty($final['ok']) && $i <= $attempts && $session; $i++) {
                 $run->stage('analysing', "The result failed validation; sent back to the AI analysis model for correction (repair {$i}/{$attempts}).");
                 $runner->mark($run, 'report', "The report failed a check — the AI analysis model is correcting it (repair {$i} of {$attempts})", null, null, 0.5);
-                $out = $runner->claude($run, $this->repairPrompt($final['errors'] ?? []), $session);
+                $out = $runner->analyse($run, $this->repairPrompt($final['errors'] ?? []), $session);
                 $this->account($run, $out);
                 if ($reset = $this->quotaReset($out)) {
                     $this->waitForQuota($run, $runner, $reset);

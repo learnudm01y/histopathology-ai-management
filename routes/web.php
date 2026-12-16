@@ -145,21 +145,25 @@ Route::prefix('admin')->name('admin.')->group(function () {
 
         // V2 Diagnose — clinical context + slide → Claude (headless CLI) →
         // ROI, heatmap and SAM prompts drawn on the live slide. No chat.
-        Route::get('v2-diagnose',                         [V2DiagnoseController::class, 'index'])->name('v2-diagnose');
-        Route::post('v2-diagnose',                        [V2DiagnoseController::class, 'store'])->name('v2-diagnose.store');
-        Route::get('v2-diagnose/archive',                 [V2DiagnoseController::class, 'archiveSamples'])->name('v2-diagnose.archive');
-        Route::get('v2-diagnose/live',                    [V2DiagnoseController::class, 'live'])->name('v2-diagnose.live');
-        Route::get('v2-diagnose/sample/{sample}/context',[V2DiagnoseController::class, 'sampleContext'])->name('v2-diagnose.sample-context');
-        Route::get('v2-diagnose/{run}',                   [V2DiagnoseController::class, 'show'])->whereNumber('run')->name('v2-diagnose.show');
-        Route::get('v2-diagnose/{run}/status',            [V2DiagnoseController::class, 'status'])->whereNumber('run')->name('v2-diagnose.status');
-        Route::get('v2-diagnose/{run}/result',            [V2DiagnoseController::class, 'result'])->whereNumber('run')->name('v2-diagnose.result');
-        Route::get('v2-diagnose/{run}/heat',              [V2DiagnoseController::class, 'heat'])->whereNumber('run')->name('v2-diagnose.heat');
-        Route::get('v2-diagnose/{run}/asset/{path}',      [V2DiagnoseController::class, 'asset'])->whereNumber('run')->where('path', '.+')->name('v2-diagnose.asset');
-        Route::get('v2-diagnose/{run}/download/{kind}',   [V2DiagnoseController::class, 'download'])->whereNumber('run')->name('v2-diagnose.download');
-        Route::delete('v2-diagnose/{run}',                [V2DiagnoseController::class, 'destroy'])->whereNumber('run')->name('v2-diagnose.destroy');
-        Route::post('v2-diagnose/{run}/rerun',           [V2DiagnoseController::class, 'rerun'])->whereNumber('run')->name('v2-diagnose.rerun');
-        Route::post('v2-diagnose/{run}/confirmatory',    [V2DiagnoseController::class, 'confirm'])->whereNumber('run')->name('v2-diagnose.confirm');
-        Route::delete('v2-diagnose/{run}/confirmatory',  [V2DiagnoseController::class, 'unconfirm'])->whereNumber('run')->name('v2-diagnose.unconfirm');
+        // Diagnostic 3 (v3-diagnose) is the same portal, read by the Codex CLI;
+        // the controller tells them apart by the route name.
+        foreach (['v2-diagnose', 'v3-diagnose'] as $dxp) {
+            Route::get($dxp,                                  [V2DiagnoseController::class, 'index'])->name($dxp);
+            Route::post($dxp,                                 [V2DiagnoseController::class, 'store'])->name("{$dxp}.store");
+            Route::get("{$dxp}/archive",                      [V2DiagnoseController::class, 'archiveSamples'])->name("{$dxp}.archive");
+            Route::get("{$dxp}/live",                         [V2DiagnoseController::class, 'live'])->name("{$dxp}.live");
+            Route::get("{$dxp}/sample/{sample}/context",      [V2DiagnoseController::class, 'sampleContext'])->name("{$dxp}.sample-context");
+            Route::get("{$dxp}/{run}",                        [V2DiagnoseController::class, 'show'])->whereNumber('run')->name("{$dxp}.show");
+            Route::get("{$dxp}/{run}/status",                 [V2DiagnoseController::class, 'status'])->whereNumber('run')->name("{$dxp}.status");
+            Route::get("{$dxp}/{run}/result",                 [V2DiagnoseController::class, 'result'])->whereNumber('run')->name("{$dxp}.result");
+            Route::get("{$dxp}/{run}/heat",                   [V2DiagnoseController::class, 'heat'])->whereNumber('run')->name("{$dxp}.heat");
+            Route::get("{$dxp}/{run}/asset/{path}",           [V2DiagnoseController::class, 'asset'])->whereNumber('run')->where('path', '.+')->name("{$dxp}.asset");
+            Route::get("{$dxp}/{run}/download/{kind}",        [V2DiagnoseController::class, 'download'])->whereNumber('run')->name("{$dxp}.download");
+            Route::delete("{$dxp}/{run}",                     [V2DiagnoseController::class, 'destroy'])->whereNumber('run')->name("{$dxp}.destroy");
+            Route::post("{$dxp}/{run}/rerun",                 [V2DiagnoseController::class, 'rerun'])->whereNumber('run')->name("{$dxp}.rerun");
+            Route::post("{$dxp}/{run}/confirmatory",          [V2DiagnoseController::class, 'confirm'])->whereNumber('run')->name("{$dxp}.confirm");
+            Route::delete("{$dxp}/{run}/confirmatory",        [V2DiagnoseController::class, 'unconfirm'])->whereNumber('run')->name("{$dxp}.unconfirm");
+        }
 
         // Cases (patients) — clinical case browser
         Route::get('cases',          [CasesController::class, 'index'])->name('cases.index');

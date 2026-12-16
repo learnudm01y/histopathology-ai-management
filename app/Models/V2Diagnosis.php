@@ -17,7 +17,7 @@ class V2Diagnosis extends Model
     public const RUNNING = ['queued', 'waiting_slide', 'waiting_quota', 'tiling', 'preparing', 'analysing', 'finalising'];
 
     protected $fillable = [
-        'sample_id', 'user_id', 'origin', 'external_ref', 'organ', 'stain', 'age', 'sex', 'race', 'clinical_notes',
+        'sample_id', 'user_id', 'origin', 'engine', 'external_ref', 'organ', 'stain', 'age', 'sex', 'race', 'clinical_notes',
         'status', 'stage_message', 'events',
         'wsi_path', 'slide_width', 'slide_height', 'base_mpp', 'patch_size', 'target_mpp',
         'scale_l0', 'patches', 'run_dir',
@@ -262,6 +262,21 @@ class V2Diagnosis extends Model
             $this->isRunning() => 'running',
             default => (string) $this->status,
         };
+    }
+
+    /** The agent CLIs a run can be read by: Claude Code (V2 Diagnose) or Codex (Diagnostic 3). */
+    public const ENGINES = ['claude', 'codex'];
+
+    /** Whether Codex (Diagnostic 3) reads this run; every older run is Claude's. */
+    public function isCodex(): bool
+    {
+        return ($this->engine ?? 'claude') === 'codex';
+    }
+
+    /** The model this run's engine uses when the run names none. */
+    public function defaultModel(): string
+    {
+        return (string) config($this->isCodex() ? 'v2_diagnose.codex.model' : 'v2_diagnose.claude.model');
     }
 
     public function isRunning(): bool

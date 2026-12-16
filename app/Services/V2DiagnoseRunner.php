@@ -708,6 +708,279 @@ class V2DiagnoseRunner
         return $json;
     }
 
+    // ── Codex CLI (Diagnostic 3) ────────────────────────────────────────
+
+    /**
+     * The analysis call, by the run's engine: Claude Code for V2 Diagnose,
+     * Codex for Diagnostic 3. Both return the same shape (session_id, result,
+     * is_error, usage, total_cost_usd, duration_ms, num_turns), so the job
+     * treats them alike.
+     */
+    public function analyse(V2Diagnosis $run, string $prompt, ?string $resume = null): array
+    {
+        return $run->isCodex() ? $this->codex($run, $prompt, $resume) : $this->claude($run, $prompt, $resume);
+    }
+
+    /**
+     * Put before the prompt of a Codex run. The prompt is written for Claude
+     * Code's tool names (Read, Write, Edit); this says what they are in Codex,
+     * and nothing else, so both engines are given the same instructions.
+     */
+    public const CODEX_PREAMBLE = <<<'TXT'
+You are running in the Codex CLI, inside this run's folder. The instructions below name Claude Code tools; in this session they mean:
+- "Read" an image (.jpg or .png): open it with the view_image tool, by its path relative to this folder. Never use the shell to look at an image.
+- "Read" a text or JSON file: `cat <file>` (or `head`, `tail`, `sed -n '1,200p' <file>`), with a path inside this folder.
+- "Write" or "Edit" `result.json`: change it with apply_patch. It is the only file you may create or change.
+- The helpers: run them exactly as written below, from this folder, one per command or joined with `&&`.
+Use no other tool, no web search and no network.
+
+---
+
+TXT;
+
+    /** The CLI call codex() makes, without the prompt (sent on stdin). */
+    public function codexCommand(?string $resume = null, ?string $model = null): array
+    {
+        $cfg = config('v2_diagnose.codex');
+        $model = $model ?: ($cfg['model'] ?? '');
+
+        $cmd = [$cfg['binary'], 'exec'];
+        if ($resume) {
+            $cmd[] = 'resume';
+        }
+        array_push($cmd,
+            // One JSON event per line: the progress and the audit are read from it.
+            '--json', '--skip-git-repo-check',
+            // The worker's own config.toml and exec rules are not this run's.
+            '--ignore-user-config', '--ignore-rules',
+            // Writes only inside the run folder, no network; exec never asks.
+            '-c', 'sandbox_mode="workspace-write"',
+            '-c', 'sandbox_workspace_write.network_access=false',
+            '-c', 'approval_policy="never"',
+            '-c', 'web_search="disabled"',
+        );
+        if (! empty($cfg['reasoning_effort'])) {
+            array_push($cmd, '-c', 'model_reasoning_effort="' . $cfg['reasoning_effort'] . '"');
+        }
+        if ($model !== '' && $model !== 'codex') {
+            array_push($cmd, '--model', $model);
+        }
+        if ($resume) {
+            $cmd[] = $resume;
+        }
+        $cmd[] = '-';   // the prompt, on stdin
+        return $cmd;
+    }
+
+    /** The environment of a Codex call: where its sign-in is, and the helpers' sandbox. */
+    public function codexEnv(): array
+    {
+        $cfg = config('v2_diagnose.codex');
+        $env = ['V2_SANDBOX' => '1', 'NO_COLOR' => '1'];
+        if (! empty($cfg['home'])) {
+            $env['CODEX_HOME'] = $cfg['home'];
+        }
+        if (! empty($cfg['user_home'])) {
+            $env['HOME'] = $cfg['user_home'];
+        }
+        return $env;
+    }
+
+    /**
+     * One headless Codex call in the run directory: the counterpart of
+     * claude(). Every command, file change and tool call it makes is recorded
+     * and checked by the same rules as a Claude run (tool_calls.jsonl).
+     */
+    public function codex(V2Diagnosis $run, string $prompt, ?string $resume = null): array
+    {
+        $cfg = config('v2_diagnose.codex');
+        $dir = $this->runDir($run);
+        $model = $run->claude_model && $run->claude_model !== 'codex' ? $run->claude_model : null;
+        $cmd = $this->codexCommand($resume, $model);
+        $input = $resume ? $prompt : self::CODEX_PREAMBLE . $prompt;
+
+        $process = new Process($cmd, $dir, $this->codexEnv(), $input, (float) $cfg['timeout']);
+        $started = microtime(true);
+        $watch = ['phase' => $resume ? 2 : 0, 'images' => 0, 'views' => [], 'sheets' => [],
+                  'sheets_total' => (int) ceil(((int) $run->patches) / 16)];
+        $state = ['thread' => null, 'text' => null, 'error' => null, 'items' => 0,
+                  'usage' => ['input_tokens' => 0, 'output_tokens' => 0, 'cache_read_input_tokens' => 0,
+                              'cache_creation_input_tokens' => 0, 'reasoning_output_tokens' => 0]];
+        $buf = '';
+
+        $process->start();
+        while ($process->isRunning()) {
+            usleep(300_000);
+            $process->checkTimeout();
+            $buf .= $process->getIncrementalOutput();
+            $process->clearOutput();
+            $buf = $this->consumeCodexStream($run, $buf, $watch, $state);
+        }
+        $this->consumeCodexStream($run, $buf . $process->getIncrementalOutput() . "\n", $watch, $state);
+        $stderr = trim($process->getErrorOutput());
+        $seconds = microtime(true) - $started;
+
+        $failed = $state['error'] !== null || $process->getExitCode() !== 0;
+        $json = [
+            'type' => 'result', 'engine' => 'codex',
+            'subtype' => $failed ? 'error_during_execution' : 'success',
+            'is_error' => $failed,
+            'session_id' => $state['thread'],
+            // The agent's last message, or why it stopped (a usage-limit message
+            // is read from here by the job, as with Claude).
+            'result' => $failed ? (string) ($state['error'] ?: mb_substr($stderr, -800)) : (string) $state['text'],
+            'total_cost_usd' => 0,
+            'duration_ms' => (int) round($seconds * 1000),
+            'num_turns' => $state['items'],
+            'usage' => $state['usage'],
+        ];
+
+        $entry = json_encode([
+            'at' => now()->toDateTimeString(), 'engine' => 'codex', 'resume' => $resume,
+            'exit' => $process->getExitCode(), 'seconds' => round($seconds), 'stdout' => json_encode($json),
+            'stderr' => mb_substr($stderr, -4000),
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        file_put_contents("{$dir}/codex_calls.jsonl", $entry . "\n", FILE_APPEND);
+        $run->update(['raw_output' => trim(($run->raw_output ?? '') . "\n" . $entry)]);
+
+        if ($state['thread'] === null && $state['error'] === null) {
+            throw new \RuntimeException('The Codex analysis engine returned no result (exit '
+                . $process->getExitCode() . '): ' . mb_substr($stderr ?: 'no output', 0, 800));
+        }
+        return $json;
+    }
+
+    /**
+     * Complete lines of Codex's JSON event stream: each finished item is
+     * recorded as the tool call it is, the thread id, the last message and
+     * the token counts are kept. Returns the unfinished tail.
+     */
+    private function consumeCodexStream(V2Diagnosis $run, string $buf, array &$watch, array &$state): string
+    {
+        while (($nl = strpos($buf, "\n")) !== false) {
+            $line = trim(substr($buf, 0, $nl));
+            $buf = substr($buf, $nl + 1);
+            if ($line === '' || $line[0] !== '{') {
+                continue;
+            }
+            $ev = json_decode($line, true);
+            if (! is_array($ev)) {
+                continue;
+            }
+            switch ($ev['type'] ?? null) {
+                case 'thread.started':
+                    $state['thread'] = $ev['thread_id'] ?? $state['thread'];
+                    break;
+                case 'turn.completed':
+                    $u = (array) ($ev['usage'] ?? []);
+                    $state['usage']['input_tokens'] += (int) ($u['input_tokens'] ?? 0);
+                    $state['usage']['output_tokens'] += (int) ($u['output_tokens'] ?? 0);
+                    $state['usage']['cache_read_input_tokens'] += (int) ($u['cached_input_tokens'] ?? 0);
+                    $state['usage']['cache_creation_input_tokens'] += (int) ($u['cache_write_input_tokens'] ?? 0);
+                    $state['usage']['reasoning_output_tokens'] += (int) ($u['reasoning_output_tokens'] ?? 0);
+                    break;
+                case 'turn.failed':
+                    $state['error'] = (string) ($ev['error']['message'] ?? 'the turn failed');
+                    break;
+                case 'error':
+                    $state['error'] = (string) ($ev['message'] ?? 'stream error');
+                    break;
+                case 'item.completed':
+                    $state['items']++;
+                    foreach (self::codexToolCalls((array) ($ev['item'] ?? [])) as [$tool, $in, $id]) {
+                        $this->recordTool($run, $tool, $in, $id);
+                        $this->noteCodexTool($run, $tool, $in, $watch);
+                    }
+                    if (($ev['item']['type'] ?? null) === 'agent_message') {
+                        $state['text'] = (string) ($ev['item']['text'] ?? '');
+                    }
+                    break;
+            }
+        }
+        return $buf;
+    }
+
+    /**
+     * One finished Codex item as the tool calls the audit knows: a shell
+     * command is Bash, each file it changed is a Write, an image it opened is
+     * ViewImage, and anything else (MCP, web search, sub-agents) keeps its own
+     * name, which no rule allows. Messages and reasoning are not tool calls.
+     *
+     * @return list<array{0:string,1:array,2:string}>
+     */
+    public static function codexToolCalls(array $item): array
+    {
+        $id = (string) ($item['id'] ?? '');
+        switch ($item['type'] ?? null) {
+            case 'command_execution':
+                return [['Bash', ['command' => self::unwrapShell((string) ($item['command'] ?? ''))], $id]];
+            case 'file_change':
+                return array_map(fn ($c) => ['Write', ['file_path' => (string) ($c['path'] ?? '')], $id],
+                    (array) ($item['changes'] ?? [])) ?: [['Write', ['file_path' => ''], $id]];
+            case 'tool_call':
+                $tool = (string) ($item['tool'] ?? '');
+                return [[$tool === 'view_image' ? 'ViewImage' : "codex:{$tool}", [], $id]];
+            case 'mcp_tool_call':
+                return [['mcp:' . ($item['server'] ?? '') . '/' . ($item['tool'] ?? ''), [], $id]];
+            case 'web_search':
+                return [['WebSearch', [], $id]];
+            case 'collab_tool_call':
+                return [['codex:' . ($item['tool'] ?? 'collab'), [], $id]];
+            default:
+                return [];
+        }
+    }
+
+    /**
+     * The command a Codex shell call ran, without the shell around it:
+     * `/bin/bash -lc 'python3 tools/v2_tools.py show . P007'` is the helper call.
+     */
+    public static function unwrapShell(string $cmd): string
+    {
+        $cmd = trim($cmd);
+        if (! preg_match('#^(?:/usr)?(?:/bin/)?(?:ba|z)?sh\s+-l?c\s+(.+)$#s', $cmd, $m)) {
+            return $cmd;
+        }
+        $inner = trim($m[1]);
+        if (strlen($inner) >= 2 && $inner[0] === "'" && str_ends_with($inner, "'")) {
+            return str_replace("'\\''", "'", substr($inner, 1, -1));
+        }
+        if (strlen($inner) >= 2 && $inner[0] === '"' && str_ends_with($inner, '"')) {
+            return stripcslashes(substr($inner, 1, -1));
+        }
+        return $inner;
+    }
+
+    /**
+     * What one Codex tool call says about how far the reading has got. Codex
+     * does not report which image it opened, so the survey is counted in
+     * images: the contact sheets first, then the tiles and crops.
+     */
+    private function noteCodexTool(V2Diagnosis $run, string $tool, array $in, array &$watch): void
+    {
+        $n = $watch['sheets_total'];
+        $cmd = (string) ($in['command'] ?? '');
+        if ($tool === 'ViewImage') {
+            $watch['images']++;
+            $k = $watch['images'];
+            if ($watch['phase'] === 0 && $k <= $n + 1) {
+                $watch['sheets'][$k] = true;
+                $this->mark($run, 'survey', 'Contact sheets: ' . min($k, $n) . " of {$n} read", min($k, $n), $n);
+            } elseif ($watch['phase'] <= 1) {
+                $watch['phase'] = 1;
+                $views = max(1, $k - $n - 1);
+                $this->mark($run, 'detail', "Examining tiles at full resolution — {$views} "
+                    . ($views === 1 ? 'image' : 'images') . ' opened so far', $views);
+            }
+        } elseif ($tool === 'Bash' && preg_match('#v2_tools\.py (?:show|contours|zoom|survey) \S+#', $cmd)) {
+            if ($watch['phase'] === 0 && $watch['images'] >= $n) {
+                $watch['phase'] = 1;
+            }
+        } else {
+            $this->noteTool($run, $tool, $in, $watch);
+        }
+    }
+
     /**
      * Complete lines of the stream: tool calls move the progress on, the
      * result line is kept. Returns the unfinished tail.
@@ -842,6 +1115,10 @@ class V2DiagnoseRunner
             case 'Write':
             case 'Edit':
                 return $this->toolViolation($dir, 'Read', $in) !== null;
+            case 'ViewImage':
+                // Codex's image viewer: its stream does not name the file, and the
+                // prompt confines it to the folder (Diagnostic 3).
+                return false;
             case 'Bash':
                 $c = (string) ($in['command'] ?? '');
                 // ~ only as the home directory and $ only as a variable: "~0.95"
@@ -898,6 +1175,8 @@ class V2DiagnoseRunner
             case 'Edit':
                 $p = (string) ($in['file_path'] ?? '');
                 return $p !== '' && $resolve($p) === $resolve('result.json') ? null : "wrote a file other than result.json: {$p}";
+            case 'ViewImage':
+                return null;
             case 'Bash':
                 $c = trim((string) ($in['command'] ?? ''));
                 $py = preg_quote($this->pythonBin(), '#');
@@ -912,8 +1191,12 @@ class V2DiagnoseRunner
                 // they are fine as long as no argument leaves the folder.
                 $segs = preg_split('/\s*(?:&&|\|)\s*/', $c);
                 foreach ($segs as $seg) {
-                    if (! preg_match('#^(cat|ls|head|tail|wc)(?: [A-Za-z0-9_.\-*/ ]*)?$#', $seg)
-                        || preg_match('#(\.\.|~)#', $seg)) {
+                    // Codex reads text files with sed -n 'a,bp', nl and rg (Diagnostic 3):
+                    // read-only, and held to the same folder.
+                    $readOnly = preg_match('#^(cat|ls|head|tail|wc|nl|pwd)(?: [A-Za-z0-9_.\-*/ ]*)?$#', $seg)
+                        || preg_match("#^sed -n '?[0-9]+(?:,[0-9]+)?p'? [A-Za-z0-9_.\-/]+$#", $seg)
+                        || preg_match("#^(?:rg|grep)(?: -[A-Za-z]+)* (?:\"[^\"`$]*\"|'[^']*'|[A-Za-z0-9_.\-]+)(?: [A-Za-z0-9_.\-*/]+)*$#", $seg);
+                    if (! $readOnly || preg_match('#(\.\.|~)#', $seg)) {
                         return "ran a command other than the helpers: {$c}";
                     }
                     // A full path is fine when it is the run folder itself
@@ -1480,6 +1763,9 @@ class V2DiagnoseRunner
         }
         $cut = $this->python($args, 1800);
         $tpl = (string) file_get_contents(resource_path('prompts/v2_type_check.md'));
+        if ($run->isCodex()) {
+            return $this->codexTypeCheck($firstCode, $cut, $tpl, $dir, $started);
+        }
 
         // Always the configured model: the check is the platform's, whatever model a comparison run used.
         $model = $cc['model'];
@@ -1522,6 +1808,13 @@ class V2DiagnoseRunner
             $readers[] = ['reader' => $name, 'places' => $n] + self::readerAnswer($result, $outside, $process->getExitCode());
         }
 
+        return self::typeCheckRecord($firstCode, $readers, $model, $tpl, $started, $cost);
+    }
+
+    /** What a type check's readers amount to: the record kept as the run's type_check. */
+    private static function typeCheckRecord(string $firstCode, array $readers, string $model, string $tpl,
+                                            float $started, float $cost): array
+    {
         $places = array_sum(array_column($readers, 'places'));
         $record = ['first' => strtoupper($firstCode), 'rule' => 'votes', 'readers' => $readers, 'places' => $places,
                    'crops' => 2 * $places, 'model' => $model, 'prompt_version' => substr(sha1($tpl), 0, 10),
@@ -1542,6 +1835,99 @@ class V2DiagnoseRunner
                           'confidence' => round($agree / $voting, 2),
                           'reason' => mb_substr(implode(' · ', array_map(fn ($r) => ($r['type'] ?? $r['status']) . ': '
                               . ($r['reason'] ?? ''), $readers)), 0, 900)];
+    }
+
+    /**
+     * The type check of a Diagnostic 3 run, read by Codex: the same crops,
+     * prompt and vote. Each reader gets its images attached to the prompt and
+     * a read-only sandbox, so it needs no tool at all; any command, file
+     * change or tool call it makes voids that reader, as an outside read does.
+     */
+    private function codexTypeCheck(string $firstCode, array $cut, string $tpl, string $dir, float $started): array
+    {
+        $cfg = config('v2_diagnose.type_check');
+        $cc = config('v2_diagnose.codex');
+        $model = (string) ($cc['model'] ?: 'codex');
+
+        $procs = [];
+        foreach ($cut['readers'] as $r) {
+            $folder = "{$dir}/typecheck/{$r['folder']}";
+            $n = count($r['sites']);
+            $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
+                '{{CTX_MPP}}' => (string) $cut['ctx_mpp'], '{{CTX_UM}}' => (string) round($cut['px'] * $cut['ctx_mpp']),
+                '{{HI_MPP}}' => (string) $cut['hi_mpp'], '{{HI_UM}}' => (string) round($cut['px'] * $cut['hi_mpp'])]);
+            $prompt = "The images named below are attached to this message, in the order of their names; "
+                . "read them there. Use no tool, command or file.\n\n" . $prompt;
+
+            $cmd = $this->codexCommand(null, $cc['model'] ?: null);
+            // Nothing to write: the answer is the reply.
+            $cmd = array_map(fn ($a) => $a === 'sandbox_mode="workspace-write"' ? 'sandbox_mode="read-only"' : $a, $cmd);
+            $images = glob("{$folder}/site_*.jpg") ?: [];
+            sort($images);
+            $stdin = array_pop($cmd);   // "-"
+            foreach ($images as $img) {
+                array_push($cmd, '-i', $img);
+            }
+            // After a repeatable -i, "--" ends the options before the stdin marker.
+            array_push($cmd, '--', $stdin);
+
+            $process = new Process($cmd, $folder, $this->codexEnv(), $prompt, (float) $cfg['timeout']);
+            $process->start();
+            $procs[$r['folder']] = [$process, $folder, $n];
+        }
+
+        $readers = [];
+        foreach ($procs as $name => [$process, $folder, $n]) {
+            $process->wait();
+            [$calls, $result, $outside] = self::readCodexTypeCheckStream((string) $process->getOutput());
+            file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
+                fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
+            file_put_contents("{$folder}/codex_call.json", json_encode([
+                'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
+                'result' => $result, 'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
+            ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
+            $readers[] = ['reader' => $name, 'places' => $n] + self::readerAnswer($result, $outside, $process->getExitCode());
+        }
+
+        return self::typeCheckRecord($firstCode, $readers, $model, $tpl, $started, 0.0);
+    }
+
+    /**
+     * A Codex type-check reader's stream: its tool calls (every one counts as
+     * outside: the images came with the prompt), and its answer in the shape
+     * readerAnswer() reads. Returns [calls, result or null, outside].
+     */
+    public static function readCodexTypeCheckStream(string $output): array
+    {
+        $calls = [];
+        $text = null;
+        $error = null;
+        $started = false;
+        foreach (preg_split('/\r?\n/', $output) as $line) {
+            $e = json_decode($line, true);
+            if (! is_array($e)) {
+                continue;
+            }
+            $type = $e['type'] ?? null;
+            if ($type === 'thread.started') {
+                $started = true;
+            } elseif ($type === 'turn.failed') {
+                $error = (string) ($e['error']['message'] ?? 'the turn failed');
+            } elseif ($type === 'error') {
+                $error = (string) ($e['message'] ?? 'stream error');
+            } elseif ($type === 'item.completed') {
+                $item = (array) ($e['item'] ?? []);
+                if (($item['type'] ?? null) === 'agent_message') {
+                    $text = (string) ($item['text'] ?? '');
+                }
+                foreach (self::codexToolCalls($item) as [$tool, $in]) {
+                    $calls[] = ['tool' => $tool, 'input' => $in, 'inside' => false];
+                }
+            }
+        }
+        $result = ! $started && $error === null ? null
+            : ['result' => $error ?? (string) $text, 'is_error' => $error !== null, 'total_cost_usd' => 0];
+        return [$calls, $result, $calls !== []];
     }
 
     /** One reader's answer from its result line. */

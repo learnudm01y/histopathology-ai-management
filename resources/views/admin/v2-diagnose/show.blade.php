@@ -1,6 +1,6 @@
 @extends('admin.layouts.app')
 
-@section('title', 'V2 Diagnose #' . $run->id)
+@section('title', $dx['title'] . ' #' . $run->id)
 
 @push('styles')
 {{-- In <head>: full page detaches the page body, and styles kept there would go with it. --}}
@@ -82,14 +82,14 @@
 {{-- Parts marked data-swap are replaced from a fresh copy of this page when
      the run ends, so the result appears in place, without a reload. --}}
 <div id="v2Head" data-swap style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.6rem;margin-bottom:.8rem">
-  <h2 style="margin:0">V2 Diagnose #{{ $run->id }} ·
+  <h2 style="margin:0">{{ $dx['title'] }} #{{ $run->id }} ·
     <span style="font-weight:400">{{ $run->sample?->entity_submitter_id ?: ($run->sample?->file_name ?: 'slide') }}</span></h2>
   <div style="display:flex;gap:.5rem">
     @unless($run->isRunning())
-    <form method="POST" action="{{ route('admin.v2-diagnose.rerun', $run) }}">@csrf
+    <form method="POST" action="{{ route($dx['route'] . '.rerun', $run) }}">@csrf
       <button class="btn btn-sm btn-outline-secondary">Re-run with the same inputs</button></form>
     @endunless
-    <a href="{{ route('admin.v2-diagnose') }}" class="btn btn-sm btn-outline-secondary">← all runs</a>
+    <a href="{{ route($dx['route']) }}" class="btn btn-sm btn-outline-secondary">← all runs</a>
   </div>
 </div>
 
@@ -183,14 +183,14 @@
           <div class="v2-vs completed" style="margin-top:.4rem">
             <b>Final diagnosis: {{ $fd['code'] }}</b> — from {{ $fd['basis'] }}, entered by {{ $fd['by'] ?? 'unknown' }} on {{ $fd['at'] }}.
             @if($fd['note'])<div style="font-size:.85rem;margin-top:.2rem">{{ $fd['note'] }}</div>@endif
-            <form method="POST" action="{{ route('admin.v2-diagnose.unconfirm', $run) }}" style="display:inline"
+            <form method="POST" action="{{ route($dx['route'] . '.unconfirm', $run) }}" style="display:inline"
                   onsubmit="return confirm('Remove this confirmatory test?')">
               @csrf @method('DELETE')
               <button type="submit" class="btn btn-link btn-sm p-0">remove</button>
             </form>
           </div>
         @elseif($open)
-          <form method="POST" action="{{ route('admin.v2-diagnose.confirm', $run) }}" class="v2-confirm">
+          <form method="POST" action="{{ route($dx['route'] . '.confirm', $run) }}" class="v2-confirm">
             @csrf
             <b>Settle this case with its confirmatory test.</b>
             The AI left the final answer open. Enter the test's result and the case gets its final diagnosis;
@@ -289,7 +289,7 @@
     @if($run->run_dir)
     <div style="margin-top:.6rem;font-size:.82rem">Records:
       @foreach(['final' => 'result (slide coords)', 'result' => 'raw result', 'prompt' => 'instructions', 'tiling' => 'tiling', 'density' => 'density'] as $k => $lbl)
-        <a href="{{ route('admin.v2-diagnose.download', [$run, $k]) }}">{{ $lbl }}</a>@if(!$loop->last) · @endif
+        <a href="{{ route($dx['route'] . '.download', [$run, $k]) }}">{{ $lbl }}</a>@if(!$loop->last) · @endif
       @endforeach
     </div>
     @endif
@@ -363,13 +363,13 @@
   {{-- Loaded only when opened, so they never compete with the viewer's data. --}}
   <div class="v2-sheets">
     @foreach(array_filter([$coverageImg, $overviewImg]) as $n)
-    <a href="{{ route('admin.v2-diagnose.asset', [$run, $n]) }}" target="_blank">
-      <img data-src="{{ route('admin.v2-diagnose.asset', [$run, $n]) }}" alt="{{ $n }}"></a>
+    <a href="{{ route($dx['route'] . '.asset', [$run, $n]) }}" target="_blank">
+      <img data-src="{{ route($dx['route'] . '.asset', [$run, $n]) }}" alt="{{ $n }}"></a>
     @endforeach
     @for($i = 1; $i <= (int) ceil(($run->patches ?? 0) / 16); $i++)
       @php $p = sprintf('sheets/sheet_%02d.jpg', $i); @endphp
-      <a href="{{ route('admin.v2-diagnose.asset', [$run, $p]) }}" target="_blank">
-        <img data-src="{{ route('admin.v2-diagnose.asset', [$run, $p]) }}" alt="sheet {{ $i }}"></a>
+      <a href="{{ route($dx['route'] . '.asset', [$run, $p]) }}" target="_blank">
+        <img data-src="{{ route($dx['route'] . '.asset', [$run, $p]) }}" alt="sheet {{ $i }}"></a>
     @endfor
   </div>
 </details>
@@ -391,7 +391,7 @@ document.addEventListener('toggle', function (e) {
   var root = document.getElementById('wf');
   var P = @json($progress), msg = @json($run->stage_message);
   var running = @json($run->isRunning());
-  var statusUrl = @json(route('admin.v2-diagnose.status', $run));
+  var statusUrl = @json(route($dx['route'] . '.status', $run));
   var timer = null, fails = 0, busy = false;
 
   V2Flow.full(root, P, msg);
@@ -500,8 +500,8 @@ document.addEventListener('toggle', function (e) {
   {{-- A running run gets the overlay code too: it draws the result on the
        slide already open when the run finishes, without a reload. --}}
   @if($final || $run->isRunning())
-  var R = @json(route('admin.v2-diagnose.result', $run));
-  var RH = @json(route('admin.v2-diagnose.heat', $run));
+  var R = @json(route($dx['route'] . '.result', $run));
+  var RH = @json(route($dx['route'] . '.heat', $run));
   var NS = 'http://www.w3.org/2000/svg';
   var COLORS = { tumour: '#18c964', in_situ: '#f5a524', lymphovascular_invasion: '#f31260',
                  necrosis: '#9aa0a6', lymphoid: '#3b82f6', normal: '#a78bfa', other: '#e5e7eb' };

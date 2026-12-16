@@ -41,6 +41,30 @@ return [
         'home'      => env('V2_CLAUDE_HOME'),
     ],
 
+    // ── Codex CLI (Diagnostic 3) ─────────────────────────────────────────
+    // Diagnostic 3 is V2 Diagnose with the slide read by the OpenAI Codex CLI
+    // (`codex exec`, headless) instead of Claude Code: the same tiles, prompt,
+    // helpers, validation, finalize and viewer. Codex signs in with the owner's
+    // ChatGPT subscription: run `codex login --device-auth` once on the server
+    // with CODEX_HOME set to `home` below, as the worker's user.
+    'codex' => [
+        'binary'    => env('V3_CODEX_BIN', 'codex'),
+        // Empty: the CLI's own default model for the signed-in account.
+        'model'     => env('V3_CODEX_MODEL', ''),
+        // low | medium | high | xhigh; empty keeps the CLI's default.
+        'reasoning_effort' => env('V3_CODEX_REASONING_EFFORT', 'high'),
+        'timeout'   => (int) env('V3_CODEX_TIMEOUT', 5400),
+        'repair_attempts' => (int) env('V3_CODEX_REPAIR_ATTEMPTS', 2),
+        // CODEX_HOME for the worker: where `codex login` left auth.json.
+        'home'      => env('V3_CODEX_HOME'),
+        // HOME for the worker's Codex process, when it must differ from the worker's own.
+        'user_home' => env('V3_CODEX_USER_HOME'),
+    ],
+
+    // Diagnostic 3 runs wait on a queue of their own, so a Codex run and a
+    // Claude run never hold each other up (deploy/supervisor/histo-v3-worker.conf).
+    'codex_queue' => env('V3_QUEUE', 'v3'),
+
     // ── Clinical context sent to the model ──────────────────────────────
     // Age, sex, race and the requester's notes are kept with a run but are not
     // sent to the model: its prompt says "not provided" (portal lift condition
