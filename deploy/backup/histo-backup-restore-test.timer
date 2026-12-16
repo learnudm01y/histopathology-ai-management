@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly restore test of the encrypted backup
+
+[Timer]
+# Sundays 05:00 UTC, well after the 01:30 backup. Persistent: a missed test
+# runs as soon as the server is back up.
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

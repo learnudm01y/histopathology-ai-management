@@ -1,11 +1,15 @@
 [Unit]
-Description=Back up the server to Google Drive (change-only)
+Description=Back up the server to Google Drive, encrypted (change-only)
 Wants=network-online.target
 After=network-online.target mysql.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/histo-backup/histo_backup.py
+# Everything it writes here (state, local-only dumps, logs) is root's alone.
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
 # Runs beside the live site: lowest CPU and disk priority, so visitors and the
 # diagnosis workers are not slowed down.
 Nice=15
