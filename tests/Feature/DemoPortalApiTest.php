@@ -92,6 +92,23 @@ class DemoPortalApiTest extends TestCase
                                              'status' => 'queued']);
     }
 
+    public function test_the_engine_is_bound_to_the_reference_and_codex_queue(): void
+    {
+        Queue::fake();
+        $body = ['reference' => 'DM-1', 'slide_path' => $this->handoff . '/DM-1/slide.svs',
+                 'organ' => 'breast', 'stain' => 'H&E'];
+        $post = fn (string $engine) => $this->api()->postJson('/api/v1/demo/analyses', $body + ['engine' => $engine]);
+        $post('other')->assertStatus(422);
+        $post('codex')->assertStatus(202)->assertJsonPath('data.reader', 'v2');
+        $post('codex')->assertOk()->assertJsonPath('data.reader', 'v2');
+        $post('claude')->assertStatus(409);
+        $this->assertDatabaseHas('v2_diagnoses', ['external_ref' => 'DM-1', 'engine' => 'codex']);
+        Queue::assertPushedOn(config('v2_diagnose.codex_queue'), RunV2Diagnosis::class);
+        Queue::assertPushed(RunV2Diagnosis::class, 1);
+        $this->submit('DM-2')->assertStatus(202)->assertJsonPath('data.reader', 'v1');
+        Queue::assertPushedOn(config('demo_portal.queue'), RunV2Diagnosis::class);
+    }
+
     public function test_the_api_needs_the_portal_token(): void
     {
         $this->getJson('/api/v1/demo/health')->assertStatus(401);

@@ -46,6 +46,7 @@ class DemoPortalController extends Controller
     {
         $v = Validator::make($request->all(), [
             'reference'  => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
+            'engine'     => ['sometimes', 'required', 'string', 'in:claude,codex'],
             'slide_path' => ['required', 'string', 'max:1000'],
             'organ'      => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9 _-]+$/'],
             'stain'      => ['nullable', 'string', 'max:40', 'regex:/^[A-Za-z0-9 &-]+$/'],
@@ -60,7 +61,11 @@ class DemoPortalController extends Controller
         if (trim((string) ($in['stain'] ?? '')) === '') {
             return $this->error('STAIN_REQUIRED', PortalOutcome::error('STAIN_REQUIRED')['message'], 422);
         }
+        $engine = $in['engine'] ?? 'claude';
         if ($run = $this->analyses->find($in['reference'])) {
+            if (($run->engine ?? 'claude') !== $engine) {
+                return $this->error('ENGINE_CONFLICT', 'This reference belongs to another engine.', 409);
+            }
             return response()->json(['data' => $this->analyses->status($run)], 200);
         }
         // Only what the contract lists goes to the engine; the text sent never does.
@@ -76,7 +81,10 @@ class DemoPortalController extends Controller
             return $this->error('CAPACITY_REACHED', 'The daily analysis capacity has been reached. Try again tomorrow.', 429);
         }
 
-        [$run, $created] = $this->analyses->submit($in['reference'], $slide, $organ, $stain);
+        [$run, $created] = $this->analyses->submit($in['reference'], $slide, $organ, $stain, $engine);
+        if (($run->engine ?? 'claude') !== $engine) {
+            return $this->error('ENGINE_CONFLICT', 'This reference belongs to another engine.', 409);
+        }
         return response()->json(['data' => $this->analyses->status($run)], $created ? 202 : 200);
     }
 

@@ -95,8 +95,11 @@ class DemoAnalyses
      *
      * @return array{0: V2Diagnosis, 1: bool} the run, and whether it is new
      */
-    public function submit(string $reference, string $slide, array $organ, string $stain): array
+    public function submit(string $reference, string $slide, array $organ, string $stain, string $engine = 'claude'): array
     {
+        if (!in_array($engine, V2Diagnosis::ENGINES, true)) {
+            throw new \InvalidArgumentException('Unknown analysis engine.');
+        }
         if ($run = $this->find($reference)) {
             return [$run, false];
         }
@@ -104,6 +107,7 @@ class DemoAnalyses
             $run = V2Diagnosis::create([
                 'origin'       => self::ORIGIN,
                 'external_ref' => $reference,
+                'engine'       => $engine,
                 'organ'        => (string) $organ['engine_organ'],
                 'stain'        => $stain,
                 'wsi_path'     => $slide,
@@ -117,7 +121,12 @@ class DemoAnalyses
             throw $e;
         }
         $run->stage('queued', 'Queued from the demo portal.');
-        RunV2Diagnosis::dispatch($run->id);
+        // Keep the worker's HOME and credentials isolated by provider.
+        if ($run->isCodex()) {
+            RunV2Diagnosis::dispatch($run->id)->onQueue(config('v2_diagnose.codex_queue', 'v3'));
+        } else {
+            RunV2Diagnosis::dispatch($run->id);
+        }
         return [$run, true];
     }
 
@@ -139,6 +148,7 @@ class DemoAnalyses
             'reference'        => $run->external_ref,
             'status'           => $status,
             'stage_label'      => $label,
+            'reader'           => $run->isCodex() ? 'v2' : 'v1',
             'progress_percent' => $this->progress($run, $status),
             'waiting_reason'   => $status === 'waiting' ? 'capacity' : null,
             'error_code'       => $status === 'failed' ? $state['error']['code'] ?? 'ANALYSIS_FAILED' : null,
