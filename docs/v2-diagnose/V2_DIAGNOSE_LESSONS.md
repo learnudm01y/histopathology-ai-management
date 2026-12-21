@@ -481,6 +481,55 @@ Slide 1597 (TCGA-E1-A7YD, recorded LGG) is under label review: three readings
 found glomeruloid microvascular proliferation in two places (P312, P499 at
 20x) with bizarre giant cells — grade 4 histology on this slide.
 
+## Diagnostic 3: the six slides V2 never typed right, read by Codex (2026-12-17)
+
+Diagnostic 3 is the same pipeline read by the Codex CLI (gpt-6.3-astra,
+reasoning high; checked in every session log). It read the six breast slides
+on which no V2 reading was ever right, once each:
+
+| run | slide | recorded | V2 readings | Diagnostic 3 | type check | result |
+|---|---|---|---|---|---|---|
+| #260 | 1143 TCGA-AO-A0J9 | ILC | IDC ×3, partial ×1 | ILC 0.87 | ILC 3/3 | correct |
+| #265 | 1198 TCGA-BH-A2L8 | ILC | IDC ×2, partial ×1 | ILC 0.75 | ILC 3/3 | correct |
+| #261 | 1133 TCGA-AC-A62Y | ILC | IDC ×3 | ILC 0.73 | IDC 3/3 | partial |
+| #263 | 1259 TCGA-E2-A1L8 | ILC | IDC ×2, partial ×1 | IDC 0.73 | ILC 2, MIXED 1 | partial |
+| #264 | 1279 TCGA-OL-A66J | ILC | IDC ×2, failed ×1 | IDC 0.75 | IDC 3/3 | wrong |
+| #262 | 1552 TCGA-PL-A8LX | IDC | ILC ×2, partial ×1 | PAP 0.70 | — | wrong |
+
+Run #259 (1143) is listed as failed: the audit did not know Codex's code-mode
+cell (`tool_call` "exec") and voided it; every command inside the cell was
+already recorded and checked on its own. The cell is now `CodeCell`, allowed
+as a container only.
+
+- **#263, #264:** "true lumens in 9 of 33" and "5 of 28" invasive zoom areas,
+  read at 20x; step 4 then gives IDC. Whether those rings were tumour or
+  benign ductules caught in the tumour cannot be told at 20x.
+- **#261:** the first reading saw no lumen in 50 areas and called ILC; all
+  three readers called IDC from "cohesive nests and solid sheets" — the nest's
+  outline again (#190, #201).
+- **#262:** "freezing-type artefact obscures myoepithelial detail … to exclude
+  papillary DCIS" in line 5, and yet a benign code at 0.70. A cellular lesion
+  whose myoepithelium cannot be seen is not assessable as benign.
+
+**Change: the `breast-carcinoma-typing` Codex skill**
+(`resources/codex-skills/`, installed into the run folder's `.agents/skills`,
+read-only, hash-checked; Diagnostic 3 breast runs only, off unless the run or
+`V3_CODEX_SKILLS` names it). It is not one more rule in the prompt: it gives
+the first reading 40x crops (`zoom … --hi`, 0.25 µm/px), which it never had;
+makes it write one line per invasive area (verified lumens, ICL, cohesion
+inside the nests, a D/L/? call) before deciding; counts lumens only when a
+ring of tumour cells has no myoepithelial layer; weighs D against L areas
+with LCIS/DCIS as one point each, with guards both ways (files or vacuoles at
+the edge of cohesive nests are not L; plasmacytoid sheets with shared borders
+are D); and makes a cellular lesion with unseen myoepithelium SUSP, not
+benign. The type-check readers get the same per-place criteria.
+
+The risk is the one #207/#209 showed: a lobular push takes high-grade IDC
+with it. Slides 1133, 1143, 1198 and 1552 are tuning samples (1259 and 1279
+already were). The skill is measured on unseen slides, paired with Codex
+without it (`v2:evaluate --queue --engine=codex --skills=…|none`), and kept
+only if it is better there.
+
 ## Isolation: how the model is kept from cheating
 
 The run folder sits inside the application, so an unscoped tool reaches .env,

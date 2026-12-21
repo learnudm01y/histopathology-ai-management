@@ -43,6 +43,8 @@ class V2Evaluate extends Command
         {--model= : with --queue, the model these runs use instead of the configured one (a comparison)}
         {--prompt-file= : with --queue, a prompt variant these runs are read with (a comparison): experiments/<file>.md under resources/prompts}
         {--no-type-check : with --queue, leave the type check out (a comparison of first readings)}
+        {--engine= : with --queue, claude (V2 Diagnose, the default) or codex (Diagnostic 3); in the report, only that engine\'s runs}
+        {--skills= : with --queue and --engine=codex, the Codex skills the runs are read with (comma-separated), or "none"}
         {--dry-run : with --queue, list the pick and stop}';
 
     protected $description = 'Score V2 Diagnose on unseen archive slides, or queue a blind batch of them';
@@ -100,21 +102,37 @@ class V2Evaluate extends Command
             return self::SUCCESS;
         }
 
-        $options = array_filter(['prompt_file' => $this->option('prompt-file') ?: null,
-                                 'type_check' => $this->option('no-type-check') ? false : null], fn ($v) => $v !== null);
-        if (isset($options['prompt_file'])) {
-            try {
-                $this->line('prompt variant ' . $options['prompt_file'] . ' · version '
-                    . $runner->promptVersion(new V2Diagnosis(['options' => $options])));
-            } catch (\RuntimeException $e) {
-                $this->error($e->getMessage());
-                return self::FAILURE;
-            }
+        $engine = $this->option('engine') ?: 'claude';
+        if (! in_array($engine, V2Diagnosis::ENGINES, true)) {
+            $this->error("Unknown engine: {$engine}");
+            return self::FAILURE;
         }
+        $skills = $this->option('skills');
+        if ($skills !== null && $engine !== 'codex') {
+            $this->error('--skills is for Codex runs (--engine=codex)');
+            return self::FAILURE;
+        }
+        $options = array_filter(['prompt_file' => $this->option('prompt-file') ?: null,
+                                 'type_check' => $this->option('no-type-check') ? false : null,
+                                 // An explicit list, "none" included, so the configured default never changes what was asked for.
+                                 'skills' => $skills === null ? null : ($skills === 'none' ? []
+                                     : array_values(array_filter(array_map('trim', explode(',', $skills)))))],
+                                fn ($v) => $v !== null);
+        // The version each picked slide is read with (a skill applies only to its organs).
+        try {
+            $versions = $picked->map(fn ($s) => $runner->promptVersion(new V2Diagnosis(['options' => $options,
+                'engine' => $engine, 'organ' => $s->organ?->name])))->unique()->implode(', ');
+        } catch (\RuntimeException $e) {
+            $this->error($e->getMessage());
+            return self::FAILURE;
+        }
+        $this->line("engine {$engine}" . (isset($options['prompt_file']) ? ' · prompt variant ' . $options['prompt_file'] : '')
+            . (isset($options['skills']) ? ' · skills ' . (implode(',', $options['skills']) ?: 'none') : '')
+            . " · version {$versions}");
         foreach ($picked as $s) {
             $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => $s->organ?->name,
                 'stain' => $s->stain?->name, 'status' => 'queued', 'claude_model' => $this->option('model') ?: null,
-                'options' => $options ?: null]);
+                'engine' => $engine, 'options' => $options ?: null]);
             $run->stage('queued', 'Queued — blind evaluation batch ('
                 . ($this->option('samples') !== null ? 'chosen slides' : 'seed ' . $seed) . ')'
                 . ($this->option('note') ? ': ' . $this->option('note') : '') . '.');
@@ -133,7 +151,9 @@ class V2Evaluate extends Command
         $tally = [];
         $runs = V2Diagnosis::with(['sample:id,entity_submitter_id,file_name,category_id,disease_subtype_id',
                 'sample.category:id,label_en', 'sample.diseaseSubtype:id,name'])
-            ->whereIn('status', ['completed', 'failed'])->whereNotNull('sample_id')->orderBy('id')->get();
+            ->whereIn('status', ['completed', 'failed'])->whereNotNull('sample_id')
+            ->when($this->option('engine'), fn ($q, $engine) => $q->where('engine', $engine))
+            ->orderBy('id')->get();
 
         foreach ($runs as $r) {
             $truth = $r->recordedClass();
