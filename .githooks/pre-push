@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+# Branch changes must be reviewed on GitHub. Only the owner's OAuth credential
+# may publish, including from linked worktrees. Never print the credential.
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$remote_ref" in
+        refs/heads/main|refs/heads/master) echo 'Use a feature branch and a GitHub pull request.' >&2; exit 1 ;;
+    esac
+done
+exec python "$(dirname "$0")/verify-github.py" "$2"
