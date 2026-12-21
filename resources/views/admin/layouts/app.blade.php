@@ -28,6 +28,14 @@
 
             <div class="main-panel">
                 <div class="content-wrapper">
+                    @php($freeStorage = disk_free_space(storage_path()))
+                    @if($freeStorage !== false && $freeStorage < 15 * 1024 ** 3)
+                        <div class="alert alert-warning mb-3" role="alert">
+                            <strong>Low server storage</strong>
+                            <span>{{ number_format($freeStorage / 1024 ** 3, 1) }} GiB available.
+                                Check the last backup and free temporary space before processing large slides.</span>
+                        </div>
+                    @endif
                     @yield('content')
                 </div>
                 @include('admin.partials.footer')

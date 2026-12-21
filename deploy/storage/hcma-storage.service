@@ -1,0 +1,17 @@
+[Unit]
+Description=Verify backed-up session logs and rotate retired portal builds
+After=network-online.target histo-backup.service
+ConditionPathExists=/var/lib/histo-backup/lock
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n -E 75 /var/lib/histo-backup/lock /usr/bin/python3 -I /usr/local/lib/hcma-storage/guard.py --apply
+SuccessExitStatus=75
+TimeoutStartSec=4h
+Nice=15
+IOSchedulingClass=idle
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
