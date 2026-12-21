@@ -48,7 +48,9 @@ class DemoPortalApiTest extends TestCase
                   '2026_12_08_000001_add_confirmatory_to_v2_diagnoses_table',
                   '2026_12_08_000002_add_options_to_v2_diagnoses_table',
                   '2026_12_16_200001_add_portal_result_fields_to_v2_diagnoses_table',
-                  '2026_12_16_230001_add_engine_to_v2_diagnoses_table'] as $m) {
+                  '2026_12_16_230001_add_engine_to_v2_diagnoses_table',
+                  '2026_12_18_000001_add_benign_check_to_v2_diagnoses_table',
+                  '2026_12_19_000001_add_stain_note_to_v2_diagnoses_table'] as $m) {
             (require database_path("migrations/{$m}.php"))->up();
         }
         DB::table('organs')->insert(['name' => 'Breast', 'is_active' => true]);
@@ -107,6 +109,37 @@ class DemoPortalApiTest extends TestCase
         Queue::assertPushed(RunV2Diagnosis::class, 1);
         $this->submit('DM-2')->assertStatus(202)->assertJsonPath('data.reader', 'v1');
         Queue::assertPushedOn(config('demo_portal.queue'), RunV2Diagnosis::class);
+    }
+
+    public function test_gemini_requires_readiness_and_has_a_dedicated_worker_and_portal(): void
+    {
+        Queue::fake();
+        $file = $this->handoff . '/availability.json';
+        config(['v2_diagnose.gemini.status_path' => $file]);
+        $submit = fn ($model = 'gemini-test') => $this->api()->postJson('/api/v1/demo/analyses', [
+            'reference' => 'DM-1', 'organ' => 'breast', 'stain' => 'H&E', 'engine' => 'gemini', 'model' => $model,
+            'slide_path' => $this->handoff . '/DM-1/slide.svs',
+        ]);
+        $submit()->assertStatus(503);
+        file_put_contents($file, json_encode(['checkedAt' => time()-240, 'gemini' => true]));
+        $submit()->assertStatus(503);
+        Queue::assertNothingPushed();
+        file_put_contents($file, json_encode(['checkedAt' => time(), 'gemini' => true, 'geminiModels' => ['gemini-test']]));
+        $submit('gemini-invalid')->assertStatus(422);
+        $submit()->assertStatus(202)->assertJsonPath('data.reader', 'v3')->assertJsonPath('data.model', 'HCMA-AI V3');
+        unlink($file);
+        $submit()->assertOk()->assertJsonPath('data.reader', 'v3');
+        $this->submit()->assertStatus(409);
+        Queue::assertPushedOn('v4', RunV2Diagnosis::class);
+        Queue::assertPushed(RunV2Diagnosis::class, 1);
+        $run = V2Diagnosis::firstOrFail();
+        $this->assertSame('gemini', $run->engine);
+        $this->assertSame('gemini-test', $run->defaultModel());
+        $submit('gemini-other')->assertStatus(409);
+        $portal = \App\Http\Controllers\Admin\V2DiagnoseController::portalOf($run);
+        $this->assertSame('admin.v4-diagnose', $portal['route']);
+        $this->assertSame('Diagnostic v4', $portal['title']);
+        $this->assertSame('v4', (new RunV2Diagnosis($run->id, 1, true))->queue);
     }
 
     public function test_the_api_needs_the_portal_token(): void
@@ -268,7 +301,7 @@ class DemoPortalApiTest extends TestCase
         $this->assertSame(array_keys($doc), array_keys($this->api()->getJson('/api/v1/demo/capabilities')->assertOk()->json()));
 
         $this->assertSame(['contract_version', 'generated_at', 'engine', 'organs', 'open_questions'], array_keys($doc));
-        $this->assertSame('2026-12-16.2', $doc['contract_version']);
+        $this->assertSame('2026-12-19.1', $doc['contract_version']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $doc['generated_at']);
         $this->assertSame(['code', 'display_name', 'engine_version', 'system_version'], array_keys($doc['engine']));
         $this->assertSame(['model_c', 'Model C'], [$doc['engine']['code'], $doc['engine']['display_name']]);
@@ -294,8 +327,10 @@ class DemoPortalApiTest extends TestCase
         $this->assertSame([], $organs['colon']['outputs']);
         $this->assertFalse($organs->flatMap(fn ($o) => $o['catalog_codes'])->contains('bowel'));
         // Decided on 2026-12-16 and no longer open: stain is required, organ visibility is
-        // the portal admin's choice, colon and bowel are not merged. Two questions remain.
-        $this->assertCount(2, $doc['open_questions']);
+        // the portal admin's choice, colon and bowel are not merged. Two questions remain,
+        // and a third since 2026-12-19: the colour of a papillary answer that names a follow-up.
+        $this->assertCount(3, $doc['open_questions']);
+        $this->assertStringStartsWith('A breast papillary answer (PAP) names a follow-up test', $doc['open_questions'][2]);
         $this->assertStringStartsWith('NONDX (tissue not diagnostic)', $doc['open_questions'][0]);
         $this->assertStringStartsWith('Atypia (ADH, ALH, FEA)', $doc['open_questions'][1]);
         $this->assertStringContainsString('red band', $doc['open_questions'][1]);
@@ -474,6 +509,26 @@ class DemoPortalApiTest extends TestCase
         $this->finishedRun('C5', 'ILC', 0.82, ['type_check' => ['status' => 'confirmed', 'first' => 'ILC', 'second' => 'ILC',
             'votes' => ['ILC' => 3], 'agree' => 3, 'voting' => 3, 'confidence' => 1.0]]);
         $this->api()->getJson('/api/v1/demo/analyses/C5/result')->assertJsonPath('data.confidence.value', 0.82);
+    }
+
+    public function test_a_papillary_answer_names_the_myoepithelial_stain_it_needs(): void
+    {
+        $this->finishedRun('P1', 'PAP', 0.8, ['stain_note' => ['rule' => 'papillary_myoepithelial_stain', 'code' => 'PAP',
+            'stains' => 'p63 or SMMHC, with CK5/6', 'at' => now()->toDateTimeString()]]);
+        $data = $this->api()->getJson('/api/v1/demo/analyses/P1/result')->assertOk()->json('data');
+        $this->assertSame([['code' => 'MYOEPITHELIAL_STAIN',
+            'message' => \App\Services\DemoPortal\PortalOutcome::FOLLOW_UP['MYOEPITHELIAL_STAIN']]], $data['follow_up']);
+        $this->assertStringContainsString('p63', $data['follow_up'][0]['message']);
+        $this->assertSame('no_findings_in_scope', $data['result_state']);     // unchanged: open question 3 of the contract
+
+        // An answer without the note (another code, or a run from before the rule) names none.
+        $this->finishedRun('P2', 'PAP', 0.8);
+        $this->api()->getJson('/api/v1/demo/analyses/P2/result')->assertJsonPath('data.follow_up', []);
+        $this->finishedRun('P3', 'IDC', 0.8);
+        $this->api()->getJson('/api/v1/demo/analyses/P3/result')->assertJsonPath('data.follow_up', []);
+        // A run that was not analysed names none either.
+        $this->portalRun(['external_ref' => 'P4', 'status' => 'failed', 'error' => 'boom']);
+        $this->api()->getJson('/api/v1/demo/analyses/P4/result')->assertOk()->assertJsonPath('data.follow_up', []);
     }
 
     public function test_a_failed_run_is_not_analysed_with_a_clear_reason_and_no_internal_text(): void

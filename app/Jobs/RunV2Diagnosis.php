@@ -50,9 +50,10 @@ class RunV2Diagnosis implements ShouldQueue
         // Demo portal runs have a queue of their own, which the workers serve first.
         $row = V2Diagnosis::whereKey($runId)->first(['origin', 'engine']);
         $this->onQueue(match (true) {
-            $row?->origin === DemoAnalyses::ORIGIN => config('demo_portal.queue'),
+            $row?->isGemini() ?? false => config('v2_diagnose.gemini_queue'),
             // Diagnostic 3 (Codex) on a queue of its own: a Claude run never waits behind it, nor it behind one.
             $row?->isCodex() ?? false => config('v2_diagnose.codex_queue', 'v3'),
+            $row?->origin === DemoAnalyses::ORIGIN => config('demo_portal.queue'),
             default => config('v2_diagnose.queue'),
         });
     }
@@ -128,7 +129,7 @@ class RunV2Diagnosis implements ShouldQueue
 
             // The model's usage limit is shared: while it holds, wait for it
             // instead of spending a call that can only report it again.
-            if (($until = (int) Cache::get(self::QUOTA_KEY, 0)) > time()) {
+            if (($until = (int) Cache::get($run->isGemini() ? 'v4:quota_until' : self::QUOTA_KEY, 0)) > time()) {
                 $this->waitForQuota($run, $runner, Carbon::createFromTimestampUTC($until));
                 return;
             }
@@ -165,7 +166,7 @@ class RunV2Diagnosis implements ShouldQueue
             $runner->mark($run, 'finalising', 'Diagnosis received — checking it and converting it to slide coordinates');
             $final = $this->claudeEnding ? $this->unfinished() : $runner->finalize($run);
 
-            $attempts = (int) config($run->isCodex() ? 'v2_diagnose.codex.repair_attempts' : 'v2_diagnose.claude.repair_attempts', 2);
+            $attempts = (int) config('v2_diagnose.' . ($run->engine ?? 'claude') . '.repair_attempts', 2);
             for ($i = 1; empty($final['ok']) && $i <= $attempts && $session; $i++) {
                 $run->stage('analysing', "The result failed validation; sent back to the AI analysis model for correction (repair {$i}/{$attempts}).");
                 $runner->mark($run, 'report', "The report failed a check — the AI analysis model is correcting it (repair {$i} of {$attempts})", null, null, 0.5);
@@ -204,6 +205,25 @@ class RunV2Diagnosis implements ShouldQueue
                 }
             }
 
+            // A benign answer is read again by independent readers who are not
+            // told it, from the slide's most cellular places; it stands only if
+            // they agree. The first reading is never changed by it.
+            $benignCheck = null;
+            if (($run->options['benign_check'] ?? true) && $runner->needsBenignCheck($run, $final['diagnosis_code'] ?? null)) {
+                $run->stage('finalising', 'Checking the benign answer with independent readings of the most cellular places.');
+                $runner->mark($run, 'finalising', 'Checking the benign answer with independent readings');
+                try {
+                    $benignCheck = $runner->benignCheck($run, (string) $final['diagnosis_code']);
+                } catch (\Throwable $e) {
+                    $benignCheck = ['status' => 'not_run', 'first' => strtoupper((string) $final['diagnosis_code']),
+                                    'reason' => mb_substr($e->getMessage(), 0, 300), 'at' => now()->toDateTimeString()];
+                }
+            }
+
+            // A papillary answer carries a fixed note that a myoepithelial stain
+            // is needed before it is called benign (config stain_note): a rule, no reading.
+            $stainNote = $runner->stainNote($run, $final['diagnosis_code'] ?? null);
+
             $runner->cleanup($run);
             $run->update([
                 'summary'       => $final['summary'] ?? null,
@@ -213,8 +233,12 @@ class RunV2Diagnosis implements ShouldQueue
                 'regions_count' => $final['regions'] ?? 0,
                 'sam_refined'   => (bool) ($final['sam_refined'] ?? false),
                 'warnings'      => array_values(array_filter([...($final['warnings'] ?? []),
-                    $typeCheck ? V2DiagnoseRunner::typeWarning($typeCheck) : null])),
+                    $typeCheck ? V2DiagnoseRunner::typeWarning($typeCheck) : null,
+                    $stainNote ? V2DiagnoseRunner::STAIN_NOTE_WARNING : null,
+                    $benignCheck ? V2DiagnoseRunner::benignWarning($benignCheck) : null])),
                 'type_check'    => $typeCheck,
+                'benign_check'  => $benignCheck,
+                'stain_note'    => $stainNote,
                 'finished_at'   => now(),
                 'processing_finished_at' => now(),
             ]);
@@ -239,6 +263,10 @@ class RunV2Diagnosis implements ShouldQueue
             Log::error("[V2Diagnose] run #{$run->id} failed: {$e->getMessage()}");
             $run->update(['error' => mb_substr($e->getMessage(), 0, 4000)] + self::ended());
             $run->stage('failed', 'Failed: ' . mb_substr($e->getMessage(), 0, 300));
+        } finally {
+            if ($run->isGemini()) {
+                \Illuminate\Support\Facades\File::deleteDirectory($runner->runDir($run) . '/.gemini-home');
+            }
         }
     }
 
@@ -320,7 +348,7 @@ class RunV2Diagnosis implements ShouldQueue
      */
     private function waitForQuota(V2Diagnosis $run, V2DiagnoseRunner $runner, Carbon $until): void
     {
-        Cache::put(self::QUOTA_KEY, $until->timestamp, $until);
+        Cache::put($run->isGemini() ? 'v4:quota_until' : self::QUOTA_KEY, $until->timestamp, $until);
         // A parked run keeps its tiles, not its slide copy: a long batch parked
         // at once would otherwise hold every slide on disk (ensureSlide puts it back).
         $runner->dropSlide($run);

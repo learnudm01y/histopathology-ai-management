@@ -1,0 +1,28 @@
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 100
+
+[[rule]]
+toolName = "read_file"
+argsPattern = '\x00"file_path":"(?:manifest\.json|result\.json|overview\.jpg|sheets/sheet_[0-9]+\.jpg|view/P[0-9]+\.jpg|zoom/[a-zA-Z0-9_.-]+\.jpg)"\x00'
+decision = "allow"
+priority = 500
+
+[[rule]]
+toolName = ["write_file", "replace"]
+argsPattern = '\x00"file_path":"result\.json"\x00'
+decision = "allow"
+priority = 500
+
+[[rule]]
+toolName = "run_shell_command"
+argsPattern = '\x00"command":"/usr/bin/python3 tools/v2_tools\.py (?:show \. P[0-9]+|contours \. P[0-9]+ --level [0-9.]+|zoom \. P[0-9]+ [0-9]+ [0-9]+|survey \. 12|validate \.)"\x00'
+decision = "allow"
+priority = 500
+
+[[rule]]
+toolName = "run_shell_command"
+argsPattern = '\x00"(?:dir_path|working_directory|cwd|is_background)":(?:"[^"]+"|true)\x00'
+decision = "deny"
+priority = 900

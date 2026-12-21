@@ -160,6 +160,28 @@ class PortalOutcome
         ];
     }
 
+    /** Follow-up code => the sentence sent with it (contract section 4.6). */
+    public const FOLLOW_UP = [
+        'MYOEPITHELIAL_STAIN' => 'A myoepithelial stain (p63 or SMMHC) with CK5/6 is needed before this papillary lesion '
+            . 'is called benign, to rule out papillary carcinoma and carcinoma within a papilloma.',
+    ];
+
+    /**
+     * The tests a completed answer says are needed before it is relied on,
+     * each {code, message}; empty when there are none. Worked out from the
+     * run's own record: a papillary answer carries the stain note by a fixed
+     * rule (V2DiagnoseRunner::stainNote), from the day the rule was given.
+     *
+     * @return list<array{code: string, message: string}>
+     */
+    public function followUp(V2Diagnosis $run): array
+    {
+        if ($run->status !== 'completed' || empty($run->stain_note)) {
+            return [];
+        }
+        return [['code' => 'MYOEPITHELIAL_STAIN', 'message' => self::FOLLOW_UP['MYOEPITHELIAL_STAIN']]];
+    }
+
     /**
      * The engine that read the run, as recorded when its analysis started;
      * the current one for a run from before that was recorded.
@@ -169,7 +191,7 @@ class PortalOutcome
         $prompt = $run->prompt_version
             ?: ($runDir && is_file("{$runDir}/prompt_version") ? trim((string) file_get_contents("{$runDir}/prompt_version")) : null);
         return [
-            'code'           => $this->contract->engineCode(),
+            'code'           => $run->isGemini() ? 'hcma_ai_v3' : $this->contract->engineCode(),
             'engine_version' => $run->engine_version ?: $this->contract->engineVersion($run->claude_model),
             'system_version' => $run->system_version ?: $this->contract->systemVersion(),
             'prompt_version' => $prompt ?: 'unknown',

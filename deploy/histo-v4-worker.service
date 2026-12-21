@@ -1,0 +1,19 @@
+[Unit]
+Description=Diagnostic v4 and HCMA-AI V3 Gemini analysis worker
+After=network-online.target
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/html/histopathology-ai-management
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/php artisan queue:work database_long --queue=v4 --timeout=7200 --tries=1 --memory=2048 --sleep=5 --max-time=3600
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+TimeoutStopSec=7250
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

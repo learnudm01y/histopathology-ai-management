@@ -41,6 +41,15 @@ return [
         'home'      => env('V2_CLAUDE_HOME'),
     ],
 
+    'gemini_queue' => 'v4',
+    'gemini' => [
+        'socket' => '/run/histo-agy.sock',
+        'model' => 'default',
+        'timeout' => 5400,
+        'repair_attempts' => 2,
+        'status_path' => '/run/hcma-engines/availability.json',
+    ],
+
     // ── Codex CLI (Diagnostic 3) ─────────────────────────────────────────
     // Diagnostic 3 is V2 Diagnose with the slide read by the OpenAI Codex CLI
     // (`codex exec`, headless) instead of Claude Code: the same tiles, prompt,
@@ -59,7 +68,39 @@ return [
         'home'      => env('V3_CODEX_HOME'),
         // HOME for the worker's Codex process, when it must differ from the worker's own.
         'user_home' => env('V3_CODEX_USER_HOME'),
+        // Skills every Diagnostic 3 run is read with, comma-separated names from
+        // codex_skills below. Empty: none, until one is measured on unseen slides
+        // (v2:evaluate --engine=codex --skills=...); a run queued with its own
+        // list (options.skills) keeps that list.
+        'skills'    => array_values(array_filter(array_map('trim', explode(',', (string) env('V3_CODEX_SKILLS', ''))))),
     ],
+
+    // Codex skills a Diagnostic 3 run may be given (resources/codex-skills/<name>),
+    // and the organs each is written for: a skill is installed only on a run of
+    // one of them (V2DiagnoseRunner::skillsFor).
+    'codex_skills' => [
+        // 40x crops, a record of each tumour area, ductal and lobular evidence
+        // weighed against each other, and no benign call on a lesion that cannot
+        // be assessed. Written from Diagnostic 3 runs #260-#265 (2026-12-17).
+        // Held-out pairs #272-#291: 30% correct against 40% without it, so it is
+        // not used; kept so those runs can be read again with what they were given.
+        'breast-carcinoma-typing' => ['organs' => ['Breast']],
+        // Only the typing skill's first step: no benign code on a cellular lesion
+        // whose myoepithelial layer the images cannot show. In the held-out pairs
+        // it turned the one missed carcinoma (852, PAP) into SUSP (2026-12-18).
+        'breast-benign-guard' => ['organs' => ['Breast']],
+        // Reference atlas, ductal against lobular (experiments/reference-atlas,
+        // 2026-12-19): 36 plates, each one ductal and one lobular place of one
+        // laboratory side by side, shown by the helper's `atlas` command only
+        // after the reading has written its own type. Not in use until it is
+        // measured on unseen slides; a slide of an atlas patient is refused.
+        'breast-type-atlas' => ['organs' => ['Breast'], 'atlas' => 'idc-ilc-v1'],
+    ],
+
+    // Where the reference atlases a skill names are kept (<atlas_dir>/<id>/index.json
+    // and plates/). Read by the helper from there, never copied whole into a run:
+    // each run keeps the atlas's hash (atlas.json) and the plates it was shown (atlas/).
+    'atlas_dir' => env('V2_ATLAS_DIR', storage_path('app/v2_atlas/served')),
 
     // Diagnostic 3 runs wait on a queue of their own, so a Codex run and a
     // Claude run never hold each other up (deploy/supervisor/histo-v3-worker.conf).
@@ -181,6 +222,45 @@ return [
         'min_confidence' => (float) env('V2_TYPE_CHECK_MIN_CONFIDENCE', 0.70),
     ],
 
+    // ── Benign check ─────────────────────────────────────────────────────
+    // After a benign answer, independent readers who are not told it look at
+    // the most cellular places of the slide at 20x and 40x (prompt
+    // v2_benign_check.md) and say whether they show benign epithelium. The
+    // benign answer stands only when they agree (V2DiagnoseRunner::benignVotes);
+    // otherwise the run says a myoepithelial stain is needed. Written after two
+    // carcinomas were called papilloma (runs #262, #281) and a guard told inside
+    // the reading turned an invasive carcinoma into SUSP (run #296).
+    'benign_check' => [
+        'enabled' => (bool) env('V2_BENIGN_CHECK', true),
+        // The engines whose new runs get it. Empty: none. Measured on finished
+        // codex runs (2026-12-19, the rule fixed before): it caught 13 of 15
+        // carcinomas (2 real, 13 read as if benign; it missed two lobular ones),
+        // but left open 24 of 35 right benign answers (19 of 22 benign lesions,
+        // 5 of 13 normal). The readers cannot see the myoepithelium of crowded
+        // benign lesions and answer "not shown". Not switched on.
+        'engines' => array_values(array_filter(array_map('trim', explode(',', (string) env('V2_BENIGN_CHECK_ENGINES', ''))))),
+        'organs'  => ['Breast'],
+        'readers' => (int) env('V2_BENIGN_CHECK_READERS', 3),
+        'places'  => (int) env('V2_BENIGN_CHECK_PLACES', 18),
+        'timeout' => (int) env('V2_BENIGN_CHECK_TIMEOUT', 900),
+        'max_budget_usd' => (float) env('V2_BENIGN_CHECK_MAX_BUDGET_USD', 6),
+    ],
+
+    // ── Stain note ───────────────────────────────────────────────────────
+    // A fixed rule, no reading: every papillary answer of these organs carries
+    // the note that a myoepithelial stain is needed before it is called benign
+    // (V2DiagnoseRunner::stainNote), as practice asks of a papillary lesion.
+    // Written after two invasive carcinomas were called papilloma (runs #262,
+    // #281) and the benign check, read by the model, left open 24 of 35 right
+    // benign answers (2026-12-19). Of the 36 benign answers then read, one was
+    // papillary: a real papilloma (run #303), which the stain settles. Kept on
+    // the run (stain_note) from the day it was given; older runs are unchanged.
+    'stain_note' => [
+        'enabled' => (bool) env('V2_STAIN_NOTE', true),
+        'organs'  => ['Breast'],
+        'codes'   => ['PAP'],
+    ],
+
     // ── Evaluation (php artisan v2:evaluate) ─────────────────────────────
     // Slides whose tissue contradicts their recorded diagnosis, with the
     // evidence. Their runs show as "under review", counted neither right nor
@@ -248,5 +328,13 @@ return [
         1242,   // TCGA-D8-A1XO (ILC): IDC from intracytoplasmic lumina with mucin dots, run #192
         // The type check missed two (#190, #201): smooth-edged nests read as ductal, both readings.
         1134,   // TCGA-AO-A0J8 (ILC): alveolar/solid nests of clear cells, extensive LCIS, called IDC twice, run #201
+        // 2026-12-17: the breast-carcinoma-typing skill was written from Diagnostic 3's
+        // readings of the six slides V2 never typed right (runs #260-#265; 1259 and 1279 above).
+        1133,   // TCGA-AC-A62Y (ILC): IDC three times (V2); ILC, disputed by all three readers, run #261
+        1143,   // TCGA-AO-A0J9 (ILC): IDC three times (V2); ILC, confirmed, run #260
+        1198,   // TCGA-BH-A2L8 (ILC): IDC twice (V2); ILC, confirmed, run #265
+        1552,   // TCGA-PL-A8LX (IDC): ILC twice (V2); benign papilloma at 0.70 despite "artefact limits", run #262
+        // 2026-12-18: breast-benign-guard was kept because of this held-out slide's pair.
+        852,    // TCGA-GM-A2DM (IDC): papilloma at 0.79 without the skill (#281), SUSP with it (#280)
     ],
 ];

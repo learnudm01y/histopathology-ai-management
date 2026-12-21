@@ -31,28 +31,35 @@ class V2DiagnoseController extends Controller
     private const PATH_ROOTS = ['/var/www/HISTO_AI/'];
 
     /**
-     * The two portals this controller serves: V2 Diagnose, read by Claude Code,
+     * The analysis portals this controller serves: V2 Diagnose, read by Claude Code,
      * and Diagnostic 3, the same portal read by Codex. Which one a request is
      * for comes from its route name; every page, list and run is that engine's.
      */
     public const PORTALS = [
+        'gemini' => ['engine' => 'gemini', 'route' => 'admin.v4-diagnose', 'url' => 'admin/v4-diagnose',
+                     'title' => 'Diagnostic v4', 'agent' => 'HCMA-AI V3'],
         'claude' => ['engine' => 'claude', 'route' => 'admin.v2-diagnose', 'url' => 'admin/v2-diagnose',
-                     'title' => 'V2 Diagnose', 'agent' => 'Claude Code'],
+                     'title' => 'V2 Diagnose', 'agent' => 'HCMA-AI V1'],
         'codex'  => ['engine' => 'codex', 'route' => 'admin.v3-diagnose', 'url' => 'admin/v3-diagnose',
-                     'title' => 'Diagnostic 3', 'agent' => 'Codex'],
+                     'title' => 'Diagnostic 3', 'agent' => 'HCMA-AI V2'],
     ];
 
     /** The portal of the current request (V2 Diagnose unless a v3-diagnose route). */
     public static function portal(): array
     {
         $name = (string) request()?->route()?->getName();
-        return self::PORTALS[str_starts_with($name, 'admin.v3-diagnose') ? 'codex' : 'claude'];
+        foreach (self::PORTALS as $portal) {
+            if (str_starts_with($name, $portal['route'])) {
+                return $portal;
+            }
+        }
+        return self::PORTALS['claude'];
     }
 
     /** The portal a run belongs to. */
     public static function portalOf(V2Diagnosis $run): array
     {
-        return self::PORTALS[$run->isCodex() ? 'codex' : 'claude'];
+        return self::PORTALS[$run->engine ?? 'claude'];
     }
 
     public function __construct(private readonly V2DiagnoseRunner $runner)
@@ -110,7 +117,7 @@ class V2DiagnoseController extends Controller
         $engine = $this->engine();
         $ordinary = fn ($q) => $q->where('origin', '!=', 'portal')->where('engine', $engine);
         $scoredRuns = V2Diagnosis::with($withTruth)->where($ordinary)->when($any, $filtered)
-            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'confirmatory']);   // the verdict reads both
+            ->get(['id', 'sample_id', 'status', 'diagnosis_code', 'type_check', 'benign_check', 'stain_note', 'confirmatory']);   // the verdict reads these
         $outcomes = $scoredRuns->mapWithKeys(fn ($r) => [$r->id => $r->outcome()]);
         // Wrong first readings that the type check or a test left as partial, completed
         // or under review: counted so that none of them disappears into those totals.
@@ -330,7 +337,7 @@ class V2DiagnoseController extends Controller
     {
         $bySample = $samples->keyBy('id');
         return V2Diagnosis::whereIn('sample_id', $bySample->keys())->where('engine', $this->engine())->latest('id')
-            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check', 'confirmatory'])
+            ->get(['id', 'sample_id', 'status', 'diagnosis', 'diagnosis_code', 'confidence', 'run_dir', 'created_at', 'type_check', 'benign_check', 'stain_note', 'confirmatory'])
             ->each(fn ($r) => $r->setRelation('sample', $bySample[$r->sample_id]))
             ->groupBy('sample_id');
     }
@@ -437,7 +444,13 @@ class V2DiagnoseController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
+        if ($this->engine() === 'gemini' && ! V2Diagnosis::geminiReady()) {
+            return back()->withErrors(['engine' => 'HCMA-AI V3 is unavailable. Check the analysis service.']);
+        }
+        $versions = $this->engine() === 'gemini' ? V2Diagnosis::versionOptions() : [];
         $v = $request->validate([
+            'version'        => $this->engine() === 'gemini'
+                ? ['nullable', 'string', \Illuminate\Validation\Rule::in(array_keys($versions))] : ['prohibited'],
             'source'         => ['required', 'in:existing,server_path,upload'],
             'sample_id'      => ['required_if:source,existing', 'nullable', 'integer', 'exists:samples,id'],
             'server_path'    => ['required_if:source,server_path', 'nullable', 'string', 'max:1000'],
@@ -482,6 +495,7 @@ class V2DiagnoseController extends Controller
             'clinical_notes' => $v['clinical_notes'] ?? null,
             'wsi_path'       => $wsiPath,
             'engine'         => $this->engine(),
+            'options'        => isset($v['version']) ? ['gemini_model' => $versions[$v['version']]] : null,
             'status'         => 'queued',
         ]);
         $run->stage('queued', 'Queued — waiting for a ' . self::portal()['title'] . ' worker.');
@@ -532,10 +546,16 @@ class V2DiagnoseController extends Controller
 
     public function status(V2Diagnosis $run): JsonResponse
     {
-        return response()->json($run->only([
+        $data = $run->only([
             'id', 'status', 'stage_message', 'events', 'summary', 'diagnosis', 'confidence',
             'regions_count', 'error',
-        ]) + ['progress' => $this->runner->progress($run)]);
+        ]);
+        $data['stage_message'] = V2Diagnosis::publicMessage($run->stage_message);
+        $data['error'] = V2Diagnosis::publicMessage($run->error);
+        foreach ($data['events'] ?? [] as $i => $event) {
+            $data['events'][$i]['message'] = V2Diagnosis::publicMessage($event['message'] ?? '');
+        }
+        return response()->json($data + ['progress' => $this->runner->progress($run)]);
     }
 
     /**
@@ -661,7 +681,7 @@ class V2DiagnoseController extends Controller
         }
 
         // Claude keeps its transcripts in the worker's HOME; Codex's stay in its CODEX_HOME.
-        $removed = $run->isCodex() ? [] : $this->purgeClaudeRecords($run);
+        $removed = ($run->isCodex() || $run->isGemini()) ? [] : $this->purgeClaudeRecords($run);
         $this->runner->dropSlide($run);
 
         $root = realpath((string) config('v2_diagnose.runs_dir'));
@@ -748,6 +768,9 @@ class V2DiagnoseController extends Controller
     {
         if ($run->isRunning()) {
             return back()->withErrors(['run' => "Run #{$run->id} is still {$run->status}."]);
+        }
+        if ($run->isGemini() && ! V2Diagnosis::geminiReady()) {
+            return back()->withErrors(['engine' => 'HCMA-AI V3 is unavailable. The previous attempt has been preserved.']);
         }
         $this->runner->rerunInPlace($run);
 

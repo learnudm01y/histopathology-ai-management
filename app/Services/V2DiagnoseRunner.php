@@ -275,6 +275,7 @@ class V2DiagnoseRunner
             ['built_at' => $meta['built_at'] ?? null, 'seconds' => $meta['seconds'] ?? null]));
 
         $this->installTools($run);
+        $this->installSkills($run);
         $run->update([
             'run_dir'      => $dir,
             'wsi_path'     => $wsi ?? $run->wsi_path,
@@ -308,6 +309,191 @@ class V2DiagnoseRunner
         copy(base_path('scripts/v2_tools.py'), $tools);
         @chmod($tools, 0444);
         file_put_contents("{$dir}/tools.sha256", hash_file('sha256', $tools));
+    }
+
+    // ── Codex skills (Diagnostic 3) ─────────────────────────────────────
+
+    /**
+     * The Codex skills a run is read with, Diagnostic 3 only: the run's own
+     * list when it was queued with one (options.skills; an empty list means
+     * none), else the configured list (V3_CODEX_SKILLS). A skill is kept only
+     * for the organs it is written for (config v2_diagnose.codex_skills); a
+     * name that is not there fails the run instead of reading it without.
+     *
+     * @return list<string>
+     */
+    public function skillsFor(V2Diagnosis $run): array
+    {
+        if (! $run->isCodex()) {
+            return [];
+        }
+        $known = (array) config('v2_diagnose.codex_skills', []);
+        $out = [];
+        foreach ((array) ($run->options['skills'] ?? config('v2_diagnose.codex.skills', [])) as $name) {
+            $name = (string) $name;
+            if (! isset($known[$name]) || ! preg_match('/^[a-z0-9][a-z0-9-]*$/', $name)
+                || ! is_file($this->skillSource($name) . '/SKILL.md')) {
+                throw new \RuntimeException("Unknown skill: {$name}");
+            }
+            $organs = array_map('strtolower', (array) ($known[$name]['organs'] ?? []));
+            if (in_array(strtolower((string) $run->organ), $organs, true)) {
+                $out[] = $name;
+            }
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** Where a skill is kept in the application: resources/codex-skills/<name>. */
+    public function skillSource(string $name): string
+    {
+        return resource_path("codex-skills/{$name}");
+    }
+
+    /** sha256 over every file of a skill folder, names and contents, so any change shows. */
+    public static function skillHash(string $root): string
+    {
+        $files = [];
+        foreach (File::allFiles($root, true) as $f) {
+            $files[str_replace('\\', '/', $f->getRelativePathname())] = hash_file('sha256', $f->getPathname());
+        }
+        ksort($files);
+        return hash('sha256', (string) json_encode($files));
+    }
+
+    /**
+     * Codex lists the skills of the folder it works in, under .agents/skills
+     * (codex 0.178, checked 2026-12-17), so a run's skills are copied there:
+     * the model reads them inside its own folder, as the isolation requires,
+     * and the run keeps the exact version it was read with. The copies are
+     * read-only and their hashes are kept and checked like the helper's
+     * (integrityViolations()).
+     */
+    public function installSkills(V2Diagnosis $run): void
+    {
+        $dir = $this->runDir($run);
+        $root = "{$dir}/.agents/skills";
+        if (is_dir("{$dir}/.agents")) {
+            foreach (File::allFiles("{$dir}/.agents", true) as $f) {
+                @chmod($f->getPathname(), 0644);
+            }
+            File::deleteDirectory("{$dir}/.agents");
+        }
+        @unlink("{$dir}/atlas.json");
+        File::deleteDirectory("{$dir}/atlas");
+        $hashes = [];
+        foreach ($this->skillsFor($run) as $name) {
+            File::copyDirectory($this->skillSource($name), "{$root}/{$name}");
+            foreach (File::allFiles("{$root}/{$name}", true) as $f) {
+                @chmod($f->getPathname(), 0444);
+            }
+            $hashes[$name] = self::skillHash("{$root}/{$name}");
+        }
+        if ($hashes) {
+            file_put_contents("{$dir}/skills.sha256", json_encode($hashes, JSON_PRETTY_PRINT));
+        } else {
+            @unlink("{$dir}/skills.sha256");
+        }
+        $this->installAtlas($run);
+    }
+
+    // ── Reference atlas (Diagnostic 3, skill breast-type-atlas) ──────────
+
+    /** The atlas a skill shows, by id (config v2_diagnose.codex_skills.<name>.atlas), or null. */
+    public function atlasOf(string $skill): ?string
+    {
+        $id = config("v2_diagnose.codex_skills.{$skill}.atlas");
+        return is_string($id) && preg_match('/^[a-z0-9][a-z0-9.-]*$/', $id) ? $id : null;
+    }
+
+    /** Where an atlas is kept: <atlas_dir>/<id>, holding index.json and plates/. */
+    public function atlasRoot(string $id): string
+    {
+        return rtrim((string) config('v2_diagnose.atlas_dir'), '/\\') . '/' . $id;
+    }
+
+    /**
+     * An atlas's version: sha256 over "<relative path>  <sha256>" lines of
+     * every file, sorted. The helper computes the same (v2_tools.py atlas_hash)
+     * before it shows a plate, so a run is shown only the atlas it was given.
+     */
+    public static function atlasHash(string $root): string
+    {
+        $lines = [];
+        foreach (File::allFiles($root, true) as $f) {
+            $lines[] = str_replace('\\', '/', $f->getRelativePathname()) . '  ' . hash_file('sha256', $f->getPathname());
+        }
+        sort($lines, SORT_STRING);
+        return hash('sha256', implode("\n", $lines) . "\n");
+    }
+
+    /** The TCGA patient a run's slide comes from (TCGA-XX-XXXX), from any name the slide is known by, or null. */
+    public function slidePatient(V2Diagnosis $run): ?string
+    {
+        $s = $run->sample;
+        foreach ([$s?->file_name, $s?->entity_submitter_id, basename((string) $s?->wsi_remote_path),
+                  basename((string) $run->wsi_path)] as $name) {
+            if (preg_match('/^(TCGA-[A-Z0-9]{2}-[A-Z0-9]{4})/i', (string) $name, $m)) {
+                return strtoupper($m[1]);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A run given a skill that shows an atlas gets atlas.json: the atlas id,
+     * where it is, its hash and its core plates. The helper reads the plates
+     * from there, checks the hash, and copies each plate it shows into the
+     * run's atlas/ folder. A slide of a patient the atlas was built from is
+     * refused: the reading would be shown its own tumour, labelled.
+     */
+    public function installAtlas(V2Diagnosis $run): void
+    {
+        $atlases = array_values(array_filter(array_map(
+            fn ($s) => ($id = $this->atlasOf($s)) ? [$s, $id] : null, $this->skillsFor($run))));
+        if (! $atlases) {
+            return;
+        }
+        if (count($atlases) > 1) {
+            throw new \RuntimeException('A run can be given one reference atlas only');
+        }
+        [$skill, $id] = $atlases[0];
+        $root = $this->atlasRoot($id);
+        $index = $this->readJson("{$root}/index.json");
+        if (! $index || empty($index['plates'])) {
+            throw new \RuntimeException("The reference atlas {$id} is not on this server");
+        }
+        $patient = $this->slidePatient($run);
+        if ($patient && in_array($patient, array_map('strtoupper', (array) ($index['patients'] ?? [])), true)) {
+            throw new \RuntimeException("The slide's patient {$patient} is in the reference atlas {$id}: "
+                . 'it cannot be read with it');
+        }
+        file_put_contents($this->runDir($run) . '/atlas.json', json_encode([
+            'skill' => $skill, 'atlas' => $id, 'root' => $root, 'sha256' => self::atlasHash($root),
+            'core' => array_values((array) ($index['core'] ?? [])),
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    }
+
+    /**
+     * What the type-check readers of a run are told: the reader prompt, with
+     * each skill's reader criteria (references/reader-criteria.md) put before
+     * its answer format, so the second reading judges by the same criteria as
+     * the first. Unchanged for a run without skills.
+     */
+    public function typeCheckTemplate(V2Diagnosis $run): string
+    {
+        $tpl = (string) file_get_contents(resource_path('prompts/v2_type_check.md'));
+        $extra = '';
+        foreach ($this->skillsFor($run) as $name) {
+            $file = $this->skillSource($name) . '/references/reader-criteria.md';
+            if (is_file($file)) {
+                $extra .= trim((string) file_get_contents($file)) . "\n\n";
+            }
+        }
+        if ($extra === '') {
+            return $tpl;
+        }
+        $at = strpos($tpl, "\n## Answer");
+        return $at === false ? $tpl . "\n" . $extra : substr($tpl, 0, $at + 1) . $extra . substr($tpl, $at + 1);
     }
 
     /** Where a run's slide sits during its analysis: beside the runs, never inside a run folder. */
@@ -543,7 +729,17 @@ class V2DiagnoseRunner
      */
     public function promptVersion(?V2Diagnosis $run = null): string
     {
-        return substr((string) sha1_file($this->promptFile($run)), 0, 10);
+        $version = (string) sha1_file($this->promptFile($run));
+        // A run read with skills is read with other instructions: its version
+        // names them too, so the report counts it apart.
+        if ($run && ($skills = $this->skillsFor($run))) {
+            $version = sha1($version . '|' . implode('|', array_map(
+                fn ($s) => $s . ':' . self::skillHash($this->skillSource($s))
+                    // A skill that shows an atlas is read with that atlas too.
+                    . (($id = $this->atlasOf($s)) && is_dir($this->atlasRoot($id))
+                        ? ':' . self::atlasHash($this->atlasRoot($id)) : ''), $skills)));
+        }
+        return substr($version, 0, 10);
     }
 
     /**
@@ -556,7 +752,7 @@ class V2DiagnoseRunner
      */
     public function sendsClinicalContext(V2Diagnosis $run): bool
     {
-        if (! config('v2_diagnose.clinical_context.send', false)) {
+        if ($run->isGemini() || ! config('v2_diagnose.clinical_context.send', false)) {
             return false;
         }
         if (($run->origin ?? 'admin') !== 'admin' || ! $run->sample_id) {
@@ -593,7 +789,21 @@ class V2DiagnoseRunner
             '{{PY}}'       => $this->pythonBin(),
             '{{SHEETS}}'   => (string) (int) ceil(((int) $run->patches) / 16),
             '{{COVERAGE}}' => ($cov = $this->coverage($run)) !== null ? round($cov * 100, 1) . '%' : 'all',
-        ]);
+        ]) . $this->skillsSection($run);
+    }
+
+    /** The part of a run's prompt that sends it to its skills (installSkills()); empty without skills. */
+    private function skillsSection(V2Diagnosis $run): string
+    {
+        $skills = $this->skillsFor($run);
+        if (! $skills) {
+            return '';
+        }
+        return "\n## Skills\n"
+            . implode('', array_map(fn ($s) => "- `.agents/skills/{$s}/SKILL.md`\n", $skills))
+            . "These skills were written for this task and are part of these instructions. Read each one completely "
+            . "with `cat`, by the path above, before step 1, and follow it. Where a skill and the instructions above "
+            . "differ, the skill decides what it covers.\n";
     }
 
     /**
@@ -718,6 +928,18 @@ class V2DiagnoseRunner
      */
     public function analyse(V2Diagnosis $run, string $prompt, ?string $resume = null): array
     {
+        if ($run->isGemini()) {
+            $watch = ['phase' => $resume ? 2 : 0, 'views' => [], 'sheets' => [],
+                      'sheets_total' => (int) ceil(((int) $run->patches) / 16)];
+            $onTool = function (string $tool, array $input, string $id, bool $success) use ($run, &$watch): void {
+                $this->recordTool($run, $tool, $input, $id);
+                if ($success) {
+                    $this->noteTool($run, $tool, $input, $watch);
+                }
+            };
+            return app(GeminiCli::class)->read($this->runDir($run), $prompt,
+                config('v2_diagnose.gemini.timeout'), $onTool, $resume, $run->claude_model);
+        }
         return $run->isCodex() ? $this->codex($run, $prompt, $resume) : $this->claude($run, $prompt, $resume);
     }
 
@@ -903,8 +1125,9 @@ TXT;
     /**
      * One finished Codex item as the tool calls the audit knows: a shell
      * command is Bash, each file it changed is a Write, an image it opened is
-     * ViewImage, and anything else (MCP, web search, sub-agents) keeps its own
-     * name, which no rule allows. Messages and reasoning are not tool calls.
+     * ViewImage, a code cell is CodeCell, and anything else (MCP, web search,
+     * sub-agents) keeps its own name, which no rule allows. Messages and
+     * reasoning are not tool calls.
      *
      * @return list<array{0:string,1:array,2:string}>
      */
@@ -919,6 +1142,13 @@ TXT;
                     (array) ($item['changes'] ?? [])) ?: [['Write', ['file_path' => ''], $id]];
             case 'tool_call':
                 $tool = (string) ($item['tool'] ?? '');
+                // Code mode (gpt-6.3-astra, run #259): "exec" is a JavaScript cell
+                // that acts only by calling the other tools. Each call it makes
+                // arrives as its own item, inside the cell's start and end, and is
+                // recorded and checked by the rule for that call.
+                if ($tool === 'exec') {
+                    return [['CodeCell', [], $id]];
+                }
                 return [[$tool === 'view_image' ? 'ViewImage' : "codex:{$tool}", [], $id]];
             case 'mcp_tool_call':
                 return [['mcp:' . ($item['server'] ?? '') . '/' . ($item['tool'] ?? ''), [], $id]];
@@ -972,7 +1202,7 @@ TXT;
                 $this->mark($run, 'detail', "Examining tiles at full resolution — {$views} "
                     . ($views === 1 ? 'image' : 'images') . ' opened so far', $views);
             }
-        } elseif ($tool === 'Bash' && preg_match('#v2_tools\.py (?:show|contours|zoom|survey) \S+#', $cmd)) {
+        } elseif ($tool === 'Bash' && preg_match('#v2_tools\.py (?:show|contours|zoom|survey|atlas) \S+#', $cmd)) {
             if ($watch['phase'] === 0 && $watch['images'] >= $n) {
                 $watch['phase'] = 1;
             }
@@ -1119,6 +1349,10 @@ TXT;
                 // Codex's image viewer: its stream does not name the file, and the
                 // prompt confines it to the folder (Diagnostic 3).
                 return false;
+            case 'CodeCell':
+                // A Codex code cell reaches only as far as the calls it makes,
+                // and each of those is judged on its own line.
+                return false;
             case 'Bash':
                 $c = (string) ($in['command'] ?? '');
                 // ~ only as the home directory and $ only as a variable: "~0.95"
@@ -1177,10 +1411,14 @@ TXT;
                 return $p !== '' && $resolve($p) === $resolve('result.json') ? null : "wrote a file other than result.json: {$p}";
             case 'ViewImage':
                 return null;
+            case 'CodeCell':
+                // Allowed as a container only: its commands, file changes and
+                // image views are checked as the Bash, Write and ViewImage they are.
+                return null;
             case 'Bash':
                 $c = trim((string) ($in['command'] ?? ''));
                 $py = preg_quote($this->pythonBin(), '#');
-                $helper = "#^{$py} tools/v2_tools\.py (show|contours|zoom|survey|validate) \.(?: [A-Za-z0-9_.\- ]*)?(?: 2>&1)?$#";
+                $helper = "#^{$py} tools/v2_tools\.py (show|contours|zoom|survey|atlas|validate) \.(?: [A-Za-z0-9_.\- ]*)?(?: 2>&1)?$#";
                 // One helper, or several chained with && (run #29 zoomed three tiles in one call).
                 $calls = preg_split('/\s*&&\s*/', $c);
                 if (count(array_filter($calls, fn ($x) => preg_match($helper, $x))) === count($calls)) {
@@ -1247,6 +1485,23 @@ TXT;
         $tools = "{$dir}/tools/v2_tools.py";
         if ($want === '' || ! is_file($tools) || ! hash_equals($want, (string) hash_file('sha256', $tools))) {
             $out[] = 'the helper script tools/v2_tools.py changed during the analysis';
+        }
+        // The skills the run was given are instructions: a changed copy is not the reading they were made for.
+        foreach ($this->readJson("{$dir}/skills.sha256") as $name => $hash) {
+            $path = "{$dir}/.agents/skills/{$name}";
+            if (! is_dir($path) || ! hash_equals((string) $hash, self::skillHash($path))) {
+                $out[] = "the skill {$name} changed during the analysis";
+            }
+        }
+        // The atlas a run was given: still where the application keeps it, unchanged.
+        if (is_file("{$dir}/atlas.json")) {
+            $a = $this->readJson("{$dir}/atlas.json");
+            $id = (string) ($a['atlas'] ?? '');
+            $root = $id !== '' ? $this->atlasRoot($id) : '';
+            if ($root === '' || ($a['root'] ?? null) !== $root || ! is_dir($root)
+                || ! hash_equals((string) ($a['sha256'] ?? ''), self::atlasHash($root))) {
+                $out[] = "the reference atlas {$id} changed during the analysis";
+            }
         }
         $calls = array_map(fn ($l) => (array) json_decode($l, true),
             @file("{$dir}/tool_calls.jsonl", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []);
@@ -1633,7 +1888,7 @@ TXT;
             'index'   => $at,
             'count'   => count($keys),
             'label'   => self::STEPS[$current][0],
-            'detail'  => $detail,
+            'detail'  => V2Diagnosis::publicMessage($detail),
             'done'    => $done,
             'total'   => $total,
             'frac'    => $frac,
@@ -1753,21 +2008,99 @@ TXT;
     public function typeCheck(V2Diagnosis $run, string $firstCode, ?string $slide = null): array
     {
         $cfg = config('v2_diagnose.type_check');
-        $cc = config('v2_diagnose.claude');
         $dir = $this->runDir($run);
         $started = microtime(true);
-        $args = [base_path('scripts/v2_tools.py'), 'typecrops', $dir, (string) $cfg['places'],
+        $cut = $this->cutCrops('typecrops', $dir, $cfg, $slide);
+        $tpl = $this->typeCheckTemplate($run);
+        [$raw, $model, $cost] = $this->readCrops($cut, $tpl, "{$dir}/typecheck", $run->engine ?? 'claude', $cfg, $run->claude_model);
+        $readers = array_map(fn ($r) => ['reader' => $r['name'], 'places' => $r['n']]
+            + self::readerAnswer($r['result'], $r['outside'], $r['exit']), $raw);
+        return self::typeCheckRecord($firstCode, $readers, $model, $tpl, $started, $cost);
+    }
+
+    /**
+     * The crops of a check, cut by the tool ($command: typecrops or
+     * benigncrops) into the run folder, the places dealt out between the
+     * check's readers. $slide: the slide to cut from when the run's own copy
+     * is gone. Returns the tool's answer: the readers' folders and sites, and
+     * the crops' size and resolutions.
+     */
+    public function cutCrops(string $command, string $dir, array $cfg, ?string $slide = null): array
+    {
+        $args = [base_path('scripts/v2_tools.py'), $command, $dir, (string) $cfg['places'],
                  '--readers', (string) $cfg['readers']];
         if ($slide) {
             array_push($args, '--slide', $slide);
         }
-        $cut = $this->python($args, 1800);
-        $tpl = (string) file_get_contents(resource_path('prompts/v2_type_check.md'));
-        if ($run->isCodex()) {
-            return $this->codexTypeCheck($firstCode, $cut, $tpl, $dir, $started);
+        return $this->python($args, 1800);
+    }
+
+    /**
+     * Independent readers of crops a tool cut (typecrops, benigncrops): each a
+     * fresh session in its own folder under $root with only its own places,
+     * none told the first answer or another reader's, all at once. Every call
+     * a reader makes is recorded in its folder; a read outside it (Claude) or
+     * any tool, command or file change at all (Codex, whose images come with
+     * the prompt and whose sandbox is read-only) marks it as outside.
+     * $cfg: the check's timeout and, for Claude, its budget.
+     * Returns [[name, n, result, outside, exit] for each reader, model, cost].
+     */
+    private function readCrops(array $cut, string $tpl, string $root, string $engine, array $cfg, ?string $selectedModel): array
+    {
+        $fill = fn (int $n) => strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
+            '{{CTX_MPP}}' => (string) $cut['ctx_mpp'], '{{CTX_UM}}' => (string) round($cut['px'] * $cut['ctx_mpp']),
+            '{{HI_MPP}}' => (string) $cut['hi_mpp'], '{{HI_UM}}' => (string) round($cut['px'] * $cut['hi_mpp'])]);
+
+        if ($engine === 'gemini') {
+            $out = [];
+            foreach ($cut['readers'] as $r) {
+                $n = count($r['sites']);
+                $result = app(GeminiCli::class)->read("{$root}/{$r['folder']}", $fill($n), $cfg['timeout'], model: $selectedModel);
+                $out[] = ['name' => $r['folder'], 'n' => $n, 'result' => $result, 'outside' => false, 'exit' => 0];
+            }
+            return [$out, $selectedModel ?: config('v2_diagnose.gemini.model'), 0.0];
+        }
+        if ($engine === 'codex') {
+            $cc = config('v2_diagnose.codex');
+            $model = (string) ($cc['model'] ?: 'codex');
+            $procs = [];
+            foreach ($cut['readers'] as $r) {
+                $folder = "{$root}/{$r['folder']}";
+                $n = count($r['sites']);
+                $prompt = "The images named below are attached to this message, in the order of their names; "
+                    . "read them there. Use no tool, command or file.\n\n" . $fill($n);
+                $cmd = $this->codexCommand(null, $cc['model'] ?: null);
+                // Nothing to write: the answer is the reply.
+                $cmd = array_map(fn ($a) => $a === 'sandbox_mode="workspace-write"' ? 'sandbox_mode="read-only"' : $a, $cmd);
+                $images = glob("{$folder}/site_*.jpg") ?: [];
+                sort($images);
+                $stdin = array_pop($cmd);   // "-"
+                foreach ($images as $img) {
+                    array_push($cmd, '-i', $img);
+                }
+                // After a repeatable -i, "--" ends the options before the stdin marker.
+                array_push($cmd, '--', $stdin);
+                $process = new Process($cmd, $folder, $this->codexEnv(), $prompt, (float) $cfg['timeout']);
+                $process->start();
+                $procs[$r['folder']] = [$process, $folder, $n];
+            }
+            $out = [];
+            foreach ($procs as $name => [$process, $folder, $n]) {
+                $process->wait();
+                [$calls, $result, $outside] = self::readCodexTypeCheckStream((string) $process->getOutput());
+                file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
+                    fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
+                file_put_contents("{$folder}/codex_call.json", json_encode([
+                    'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
+                    'result' => $result, 'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
+                ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
+                $out[] = ['name' => $name, 'n' => $n, 'result' => $result, 'outside' => $outside, 'exit' => $process->getExitCode()];
+            }
+            return [$out, $model, 0.0];
         }
 
         // Always the configured model: the check is the platform's, whatever model a comparison run used.
+        $cc = config('v2_diagnose.claude');
         $model = $cc['model'];
         $cmd = [$cc['binary'], '-p', '--output-format', 'stream-json', '--verbose', '--model', $model];
         if (! empty($cc['fast_mode'])) {
@@ -1783,17 +2116,14 @@ TXT;
 
         $procs = [];
         foreach ($cut['readers'] as $r) {
-            $folder = "{$dir}/typecheck/{$r['folder']}";
+            $folder = "{$root}/{$r['folder']}";
             $n = count($r['sites']);
-            $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
-                '{{CTX_MPP}}' => (string) $cut['ctx_mpp'], '{{CTX_UM}}' => (string) round($cut['px'] * $cut['ctx_mpp']),
-                '{{HI_MPP}}' => (string) $cut['hi_mpp'], '{{HI_UM}}' => (string) round($cut['px'] * $cut['hi_mpp'])]);
-            $process = new Process($cmd, $folder, $env, $prompt, (float) $cfg['timeout']);
+            $process = new Process($cmd, $folder, $env, $fill($n), (float) $cfg['timeout']);
             $process->start();
             $procs[$r['folder']] = [$process, $folder, $n];
         }
 
-        $readers = [];
+        $out = [];
         $cost = 0.0;
         foreach ($procs as $name => [$process, $folder, $n]) {
             $process->wait();
@@ -1805,10 +2135,9 @@ TXT;
                 'result' => $result, 'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
             ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
             $cost += (float) ($result['total_cost_usd'] ?? 0);
-            $readers[] = ['reader' => $name, 'places' => $n] + self::readerAnswer($result, $outside, $process->getExitCode());
+            $out[] = ['name' => $name, 'n' => $n, 'result' => $result, 'outside' => $outside, 'exit' => $process->getExitCode()];
         }
-
-        return self::typeCheckRecord($firstCode, $readers, $model, $tpl, $started, $cost);
+        return [$out, $model, $cost];
     }
 
     /** What a type check's readers amount to: the record kept as the run's type_check. */
@@ -1837,60 +2166,6 @@ TXT;
                               . ($r['reason'] ?? ''), $readers)), 0, 900)];
     }
 
-    /**
-     * The type check of a Diagnostic 3 run, read by Codex: the same crops,
-     * prompt and vote. Each reader gets its images attached to the prompt and
-     * a read-only sandbox, so it needs no tool at all; any command, file
-     * change or tool call it makes voids that reader, as an outside read does.
-     */
-    private function codexTypeCheck(string $firstCode, array $cut, string $tpl, string $dir, float $started): array
-    {
-        $cfg = config('v2_diagnose.type_check');
-        $cc = config('v2_diagnose.codex');
-        $model = (string) ($cc['model'] ?: 'codex');
-
-        $procs = [];
-        foreach ($cut['readers'] as $r) {
-            $folder = "{$dir}/typecheck/{$r['folder']}";
-            $n = count($r['sites']);
-            $prompt = strtr($tpl, ['{{N}}' => (string) $n, '{{LAST}}' => sprintf('%02d', $n), '{{PX}}' => (string) $cut['px'],
-                '{{CTX_MPP}}' => (string) $cut['ctx_mpp'], '{{CTX_UM}}' => (string) round($cut['px'] * $cut['ctx_mpp']),
-                '{{HI_MPP}}' => (string) $cut['hi_mpp'], '{{HI_UM}}' => (string) round($cut['px'] * $cut['hi_mpp'])]);
-            $prompt = "The images named below are attached to this message, in the order of their names; "
-                . "read them there. Use no tool, command or file.\n\n" . $prompt;
-
-            $cmd = $this->codexCommand(null, $cc['model'] ?: null);
-            // Nothing to write: the answer is the reply.
-            $cmd = array_map(fn ($a) => $a === 'sandbox_mode="workspace-write"' ? 'sandbox_mode="read-only"' : $a, $cmd);
-            $images = glob("{$folder}/site_*.jpg") ?: [];
-            sort($images);
-            $stdin = array_pop($cmd);   // "-"
-            foreach ($images as $img) {
-                array_push($cmd, '-i', $img);
-            }
-            // After a repeatable -i, "--" ends the options before the stdin marker.
-            array_push($cmd, '--', $stdin);
-
-            $process = new Process($cmd, $folder, $this->codexEnv(), $prompt, (float) $cfg['timeout']);
-            $process->start();
-            $procs[$r['folder']] = [$process, $folder, $n];
-        }
-
-        $readers = [];
-        foreach ($procs as $name => [$process, $folder, $n]) {
-            $process->wait();
-            [$calls, $result, $outside] = self::readCodexTypeCheckStream((string) $process->getOutput());
-            file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
-                fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));
-            file_put_contents("{$folder}/codex_call.json", json_encode([
-                'at' => now()->toDateTimeString(), 'exit' => $process->getExitCode(), 'model' => $model,
-                'result' => $result, 'stderr' => mb_substr(trim($process->getErrorOutput()), -4000),
-            ], JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
-            $readers[] = ['reader' => $name, 'places' => $n] + self::readerAnswer($result, $outside, $process->getExitCode());
-        }
-
-        return self::typeCheckRecord($firstCode, $readers, $model, $tpl, $started, 0.0);
-    }
 
     /**
      * A Codex type-check reader's stream: its tool calls (every one counts as
@@ -2044,6 +2319,169 @@ TXT;
                 . "decide between ductal and lobular. E-cadherin is needed.",
             default => null,
         };
+    }
+
+    /**
+     * The answers that say the slide is benign: what the benign check reads
+     * again. Atypia, NONDX and SUSP already leave the case open; phyllodes is
+     * a question of stroma, not of the epithelium the check looks at.
+     */
+    public const BENIGN_CHECKED = ['BENIGN', 'NORMAL', 'FA', 'SA', 'PAP', 'UDH', 'FCC', 'ADENOSIS', 'PASH', 'FIBROCYSTIC'];
+
+    /** A benign answer on a run of an organ and engine the check is switched on for (config benign_check). */
+    public function needsBenignCheck(V2Diagnosis $run, ?string $code): bool
+    {
+        $cfg = (array) config('v2_diagnose.benign_check', []);
+        return (bool) ($cfg['enabled'] ?? false)
+            && in_array($run->engine ?? 'claude', (array) ($cfg['engines'] ?? []), true)
+            && in_array(strtolower((string) $run->organ), array_map('strtolower', (array) ($cfg['organs'] ?? [])), true)
+            && in_array(strtoupper((string) $code), self::BENIGN_CHECKED, true);
+    }
+
+    /**
+     * Independent readings of whether the most cellular places of the slide
+     * are shown to be benign, after a benign first answer. The places are the
+     * tool's (benigncrops: the densest large nuclei, spread over the whole
+     * slide), each at 20x and 40x, dealt out to readers that are not told the
+     * first answer; the first reading itself is never changed. Written after
+     * the breast-benign-guard skill (2026-12-18): told inside the reading, the
+     * guard turned an invasive carcinoma into SUSP; here nothing reaches the
+     * reading, and only a benign answer is ever checked.
+     * $slide: the slide to cut from when the run's own copy is gone.
+     * $engine: whose readers (codex, claude); the run's own engine by default.
+     * Returns the record kept as the run's benign_check.
+     */
+    public function benignCheck(V2Diagnosis $run, string $firstCode, ?string $slide = null, ?string $engine = null): array
+    {
+        $cfg = (array) config('v2_diagnose.benign_check');
+        $dir = $this->runDir($run);
+        $started = microtime(true);
+        $cut = $this->cutCrops('benigncrops', $dir, $cfg, $slide);
+        $tpl = (string) file_get_contents(resource_path('prompts/v2_benign_check.md'));
+        $engine ??= $run->engine ?? 'claude';
+        [$raw, $model, $cost] = $this->readCrops($cut, $tpl, "{$dir}/benigncheck", $engine, $cfg, $run->claude_model);
+        $readers = array_map(fn ($r) => ['reader' => $r['name'], 'places' => $r['n']]
+            + self::benignReaderAnswer($r['result'], $r['outside'], $r['exit']), $raw);
+        return self::benignCheckRecord($firstCode, $readers, $model, $tpl, $started, $cost) + ['engine' => $engine];
+    }
+
+    /**
+     * The benign check's rule, fixed before it was measured (2026-12-18), the
+     * same shape as typeVotes: confirmed when at least two readers find the
+     * places benign (BENIGN, or NO_LESION: no epithelium among them) and none
+     * finds otherwise; disputed when at least two find NOT_SHOWN or CARCINOMA;
+     * undetermined otherwise. Only "confirmed" lets the benign answer stand.
+     */
+    public static function benignVotes(array $verdicts): string
+    {
+        $v = array_map('strtoupper', $verdicts);
+        $benign = count(array_filter($v, fn ($x) => in_array($x, ['BENIGN', 'NO_LESION'], true)));
+        $against = count(array_filter($v, fn ($x) => in_array($x, ['NOT_SHOWN', 'CARCINOMA'], true)));
+        return match (true) {
+            $benign >= 2 && $against === 0 => 'confirmed',
+            $against >= 2 => 'disputed',
+            default => 'undetermined',
+        };
+    }
+
+    /** What a benign check's readers amount to: the record kept as the run's benign_check. */
+    private static function benignCheckRecord(string $firstCode, array $readers, string $model, string $tpl,
+                                              float $started, float $cost): array
+    {
+        $places = array_sum(array_column($readers, 'places'));
+        $record = ['first' => strtoupper($firstCode), 'rule' => 'votes', 'readers' => $readers, 'places' => $places,
+                   'crops' => 2 * $places, 'model' => $model, 'prompt_version' => substr(sha1($tpl), 0, 10),
+                   'at' => now()->toDateTimeString(), 'seconds' => (int) round(microtime(true) - $started),
+                   'cost_usd' => round($cost, 4)];
+        if (array_filter($readers, fn ($r) => $r['status'] === 'void')) {
+            return $record + ['status' => 'void', 'reason' => 'a reader reached outside its folder; the check is not used'];
+        }
+        $verdicts = array_column(array_filter($readers, fn ($r) => $r['status'] === 'ok'), 'verdict');
+        if (count($verdicts) < 2) {
+            return $record + ['status' => 'not_run', 'reason' => 'fewer than two readers answered: '
+                . implode(' | ', array_column($readers, 'reason'))];
+        }
+        return $record + ['status' => self::benignVotes($verdicts), 'votes' => array_count_values($verdicts),
+                          'reason' => mb_substr(implode(' · ', array_map(fn ($r) => ($r['verdict'] ?? $r['status']) . ': '
+                              . ($r['reason'] ?? ''), $readers)), 0, 900)];
+    }
+
+    /** One benign-check reader's answer from its result line. */
+    private static function benignReaderAnswer(?array $result, bool $outside, ?int $exit): array
+    {
+        if ($outside) {
+            return ['status' => 'void', 'reason' => 'read outside its folder'];
+        }
+        if (! $result || ! empty($result['is_error'])) {
+            return ['status' => 'not_run', 'reason' => mb_substr((string) ($result['result'] ?? 'no result') . " (exit {$exit})", 0, 200)];
+        }
+        $answer = preg_match('/\{.*\}/s', (string) ($result['result'] ?? ''), $m) ? json_decode($m[0], true) : null;
+        $verdict = strtoupper((string) ($answer['verdict'] ?? ''));
+        if (! in_array($verdict, ['BENIGN', 'NOT_SHOWN', 'CARCINOMA', 'NO_LESION'], true)) {
+            return ['status' => 'not_run', 'reason' => 'no usable verdict: ' . mb_substr((string) ($result['result'] ?? ''), 0, 160)];
+        }
+        $sites = fn ($k) => array_values(array_filter(array_map('strval', (array) ($answer[$k] ?? []))));
+        return ['status' => 'ok', 'verdict' => $verdict,
+                'benign_sites' => $sites('benign_sites'), 'unshown_sites' => $sites('unshown_sites'),
+                'carcinoma_sites' => $sites('carcinoma_sites'),
+                'reason' => mb_substr((string) ($answer['reason'] ?? ''), 0, 300),
+                'cost_usd' => round((float) ($result['total_cost_usd'] ?? 0), 4)];
+    }
+
+    /** What a benign check amounts to: confirmed, disputed, undetermined, not_run, void, or null without one. */
+    public static function benignOutcome(?array $bc): ?string
+    {
+        return $bc['status'] ?? null;
+    }
+
+    /** Whether a benign check leaves the benign answer unconfirmed. */
+    public static function benignOpen(?array $bc): bool
+    {
+        return in_array(self::benignOutcome($bc), ['disputed', 'undetermined'], true);
+    }
+
+    /** "BENIGN 2 · NOT_SHOWN 1" for a benign check's votes. */
+    public static function benignVotesText(?array $bc): string
+    {
+        $v = (array) ($bc['votes'] ?? []);
+        arsort($v);
+        return implode(' · ', array_map(fn ($t, $n) => "{$t} {$n}", array_keys($v), $v));
+    }
+
+    /** The line a run whose benign answer was not confirmed carries among its warnings. */
+    public static function benignWarning(array $bc): ?string
+    {
+        return self::benignOpen($bc)
+            ? 'Benign not confirmed: ' . count($bc['readers'] ?? []) . ' independent readings of ' . ($bc['places'] ?? '?')
+              . ' of the most cellular places (20x and 40x) gave ' . self::benignVotesText($bc) . '; the first reading gave '
+              . ($bc['first'] ?? '?') . '. A myoepithelial stain (p63, SMMHC or calponin) with CK5/6 is needed before it is called benign.'
+            : null;
+    }
+
+    /** The line every run with a stain note carries among its warnings. */
+    public const STAIN_NOTE_WARNING = 'Papillary lesion: a myoepithelial stain (p63 or SMMHC) with CK5/6 is needed before it is '
+        . 'called benign, to rule out papillary carcinoma and carcinoma within a papilloma. Added by rule to every papillary '
+        . 'answer of this organ, not by the reading.';
+
+    /**
+     * The stain note a papillary answer carries, by a fixed rule and no
+     * reading (config stain_note): a papillary lesion is called benign only
+     * after a myoepithelial stain, as practice asks. Written after two invasive
+     * carcinomas were called papilloma (runs #262, #281) and the benign check
+     * left open most right benign answers (2026-12-19). Null when the rule
+     * does not apply. Returns the record kept as the run's stain_note.
+     */
+    public function stainNote(V2Diagnosis $run, ?string $code): ?array
+    {
+        $cfg = (array) config('v2_diagnose.stain_note', []);
+        $code = strtoupper((string) $code);
+        if (! ($cfg['enabled'] ?? false)
+            || ! in_array(strtolower((string) $run->organ), array_map('strtolower', (array) ($cfg['organs'] ?? [])), true)
+            || ! in_array($code, array_map('strtoupper', (array) ($cfg['codes'] ?? [])), true)) {
+            return null;
+        }
+        return ['rule' => 'papillary_myoepithelial_stain', 'code' => $code,
+                'stains' => 'p63 or SMMHC, with CK5/6', 'at' => now()->toDateTimeString()];
     }
 
     public function ensureViewerFiles(V2Diagnosis $run): bool

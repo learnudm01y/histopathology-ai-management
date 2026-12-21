@@ -1,0 +1,16 @@
+[Unit]
+Description=Antigravity analysis request
+
+[Service]
+User=histo-agy
+WorkingDirectory=/var/lib/histo-agy
+Environment=HOME=/var/lib/histo-agy
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/python3 /usr/local/libexec/histo-agy.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+RuntimeMaxSec=5500
+UMask=0077

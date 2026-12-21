@@ -1,0 +1,22 @@
+#!/bin/bash
+set -eu
+cd /var/lib/histo-agy
+google_cli() {
+    runuser -u histo-agy -- env HOME=/var/lib/histo-agy PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/agy "$@"
+}
+if ! google_cli login --status >/dev/null 2>&1; then
+    echo 'HCMA-AI V3 / Diagnostic v4 - Google sign-in'
+    echo 'Choose the personal Google account option. Paste the authorization code only here.'
+    google_cli login --no-browser
+fi
+google_cli login --status >/dev/null 2>&1
+systemctl start hcma-engine-status.service
+python3 - <<'PY'
+import json,sys
+with open('/run/hcma-engines/availability.json') as f:
+    data=json.load(f)
+if not data.get('gemini'):
+    sys.exit('Signed in, but the worker has not received an available Gemini model yet. Check agy models.')
+print('Google connected. Refresh the analysis page. Available Gemini models:')
+print(*data['geminiModels'],sep='\n')
+PY

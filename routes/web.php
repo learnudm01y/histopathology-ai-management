@@ -147,7 +147,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         // ROI, heatmap and SAM prompts drawn on the live slide. No chat.
         // Diagnostic 3 (v3-diagnose) is the same portal, read by the Codex CLI;
         // the controller tells them apart by the route name.
-        foreach (['v2-diagnose', 'v3-diagnose'] as $dxp) {
+        foreach (['v2-diagnose', 'v3-diagnose', 'v4-diagnose'] as $dxp) {
             Route::get($dxp,                                  [V2DiagnoseController::class, 'index'])->name($dxp);
             Route::post($dxp,                                 [V2DiagnoseController::class, 'store'])->name("{$dxp}.store");
             Route::get("{$dxp}/archive",                      [V2DiagnoseController::class, 'archiveSamples'])->name("{$dxp}.archive");
