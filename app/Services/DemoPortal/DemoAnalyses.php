@@ -95,8 +95,11 @@ class DemoAnalyses
      *
      * @return array{0: V2Diagnosis, 1: bool} the run, and whether it is new
      */
-    public function submit(string $reference, string $slide, array $organ, string $stain): array
+    public function submit(string $reference, string $slide, array $organ, string $stain, string $engine = 'claude', ?string $model = null): array
     {
+        if (!in_array($engine, V2Diagnosis::ENGINES, true)) {
+            throw new \InvalidArgumentException('Unknown analysis engine.');
+        }
         if ($run = $this->find($reference)) {
             return [$run, false];
         }
@@ -104,6 +107,8 @@ class DemoAnalyses
             $run = V2Diagnosis::create([
                 'origin'       => self::ORIGIN,
                 'external_ref' => $reference,
+                'engine'       => $engine,
+                'options'      => $model === null ? null : ['gemini_model' => $model],
                 'organ'        => (string) $organ['engine_organ'],
                 'stain'        => $stain,
                 'wsi_path'     => $slide,
@@ -128,7 +133,7 @@ class DemoAnalyses
             'queued', 'waiting_slide' => ['queued', 'Waiting in the queue'],
             'waiting_quota'           => ['waiting', 'Waiting for analysis capacity'],
             'tiling', 'preparing'     => ['preparing', 'Preparing the slide'],
-            'analysing'               => ['analysing', 'Model C is reading the slide'],
+            'analysing'               => ['analysing', $run->isGemini() ? 'HCMA-AI V3 is reading the slide' : 'Model C is reading the slide'],
             'finalising'              => ['finalising', 'Finalising the result'],
             'completed'               => ['completed', 'Completed'],
             default                   => ['failed', 'The analysis could not be completed'],
@@ -139,10 +144,11 @@ class DemoAnalyses
             'reference'        => $run->external_ref,
             'status'           => $status,
             'stage_label'      => $label,
+            'reader'           => match ($run->engine) { 'gemini' => 'v3', 'codex' => 'v2', default => 'v1' },
             'progress_percent' => $this->progress($run, $status),
             'waiting_reason'   => $status === 'waiting' ? 'capacity' : null,
             'error_code'       => $status === 'failed' ? $state['error']['code'] ?? 'ANALYSIS_FAILED' : null,
-            'model'            => (string) config('demo_portal.model_name'),
+            'model'            => $run->isGemini() ? 'HCMA-AI V3' : (string) config('demo_portal.model_name'),
             'created_at'       => $run->created_at?->toIso8601String(),
             'started_at'       => $run->started_at?->toIso8601String(),
             'finished_at'      => $status === 'completed' || $status === 'failed'
@@ -182,13 +188,14 @@ class DemoAnalyses
         return [
             'reference' => $run->external_ref,
             'status'    => 'completed',
-            'model'     => (string) config('demo_portal.model_name'),
+            'model'     => $run->isGemini() ? 'HCMA-AI V3' : (string) config('demo_portal.model_name'),
             'result_state'        => $state['result_state'],
             'not_analyzed_reason' => $state['not_analyzed_reason'],
             'confidence'          => $confidence,
             'timings'             => $this->outcome->timings($run, $file),
             'engine'              => $this->outcome->engine($run, $this->runner->runDir($run)),
             'error'               => $state['error'],
+            'follow_up'           => $this->outcome->followUp($run),
             'diagnosis' => [
                 'code'       => $code,
                 'label'      => $this->clean($dx['label'] ?? $run->diagnosis),
@@ -220,13 +227,14 @@ class DemoAnalyses
         return [
             'reference' => $run->external_ref,
             'status'    => 'failed',
-            'model'     => (string) config('demo_portal.model_name'),
+            'model'     => $run->isGemini() ? 'HCMA-AI V3' : (string) config('demo_portal.model_name'),
             'result_state'        => $state['result_state'],
             'not_analyzed_reason' => $state['not_analyzed_reason'],
             'confidence'          => null,
             'timings'             => $this->outcome->timings($run),
             'engine'              => $this->outcome->engine($run, $this->runner->runDir($run)),
             'error'               => $state['error'],
+            'follow_up'           => [],
             'diagnosis' => ['code' => null, 'label' => null, 'confidence' => null],
             'summary'   => null,
             'findings'  => null,

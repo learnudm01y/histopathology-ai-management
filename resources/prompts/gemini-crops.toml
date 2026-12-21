@@ -1,0 +1,10 @@
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 100
+
+[[rule]]
+toolName = "read_file"
+argsPattern = '\x00"file_path":"site_[0-9]+_(?:20|40)x\.jpg"\x00'
+decision = "allow"
+priority = 500

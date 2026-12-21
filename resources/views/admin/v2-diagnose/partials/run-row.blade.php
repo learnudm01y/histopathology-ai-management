@@ -58,6 +58,20 @@
           @endswitch
         </div>
       @endif
+      @if(($bc = $r->benign_check) && is_array($bc))
+        {{-- The independent readings of a benign answer. --}}
+        @php $bs = $bc['status'] ?? null; @endphp
+        <div class="v2-sub" style="color:{{ $bs === 'confirmed' ? '#18794e' : '#b4540a' }}">
+          @if($bs === 'confirmed') ✓ benign confirmed by independent readings ({{ \App\Services\V2DiagnoseRunner::benignVotesText($bc) }})
+          @elseif(in_array($bs, ['disputed', 'undetermined'], true)) ⚠ benign not confirmed — readings: {{ \App\Services\V2DiagnoseRunner::benignVotesText($bc) }}
+          @else benign check not run
+          @endif
+        </div>
+      @endif
+      @if(! empty($r->stain_note))
+        {{-- A fixed rule, no reading. --}}
+        <div class="v2-sub" style="color:#b4540a">⚑ myoepithelial stain needed (rule for papillary answers)</div>
+      @endif
     @elseif($state === 'run')
       {{-- Drawn by V2Flow.compact from this state, then kept live by the list. --}}
       <div data-wf='@json($live)'><span class="v2-missing">Running…</span></div>

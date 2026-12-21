@@ -4,7 +4,7 @@ What Model C (the V2 Diagnose engine on this server) really reads, what it can
 answer, and what the demo portal receives about every analysis. The portal
 follows this document; this server enforces it.
 
-- Contract version: `2026-12-16.2`
+- Contract version: `2026-12-19.1`
 - Source of truth: `config/model_c_contract.php`
 - Served by: `App\Services\DemoPortal\ModelCContract`, result fields by
   `App\Services\DemoPortal\PortalOutcome`
@@ -21,7 +21,7 @@ refused (401). The response is the bare contract object (no `data` envelope):
 
 ```json
 {
-  "contract_version": "2026-12-16.2",
+  "contract_version": "2026-12-19.1",
   "generated_at": "2026-12-16T20:00:00Z",
   "engine": {"code": "model_c", "display_name": "Model C",
              "engine_version": "v2.0+m1a2b3c4d", "system_version": "0f4ffa9d9b90"},
@@ -155,7 +155,8 @@ adds:
   "confidence": {"value": 0.83, "scale": "0-1", "band": "high", "source": "model_c.diagnosis_confidence", "meaning": "..."},
   "timings": {"received_at": "ISO", "processing_started_at": "ISO", "processing_finished_at": "ISO", "result_available_at": "ISO"},
   "engine": {"code": "model_c", "engine_version": "v2.0+m1a2b3c4d", "system_version": "0f4ffa9d9b90", "prompt_version": "f3ad4ab691"},
-  "error": null
+  "error": null,
+  "follow_up": [{"code": "MYOEPITHELIAL_STAIN", "message": "A myoepithelial stain (p63 or SMMHC) with CK5/6 is needed before ..."}]
 }
 ```
 
@@ -266,6 +267,28 @@ Runs from before these columns fall back to `created_at`, `started_at`,
 All three are recorded on the run when its analysis starts, so a later
 deployment never rewrites what an old result says.
 
+### 4.6 Follow-up (contract `2026-12-19.1`)
+
+`follow_up` is a list of the tests the answer itself says are needed before
+it is relied on. Each item is `{code, message}`: `code` is fixed and the
+portal words it in its own languages; `message` is the English sentence, for a
+code the portal does not know yet. The list is empty (`[]`) when there is
+none, and always empty for a run that was not analysed.
+
+| code | When | message |
+|---|---|---|
+| MYOEPITHELIAL_STAIN | a breast answer of PAP (intraductal papilloma) | A myoepithelial stain (p63 or SMMHC) with CK5/6 is needed before this papillary lesion is called benign, to rule out papillary carcinoma and carcinoma within a papilloma. |
+
+The papillary item is a fixed rule of this server, not part of the reading:
+every breast PAP answer carries it, as practice asks of a papillary lesion
+(`config/v2_diagnose.php`, `stain_note`). It was added on 2026-12-19 after two
+invasive carcinomas were answered PAP; it is kept on the run when the run
+finishes, so a result from before that date names no follow-up. The result
+state is unchanged by it (section 7, question 3).
+
+The portal shows the follow-up next to the diagnosis, not behind a "details"
+control, and prints it on the report.
+
 ## 5. What is never sent
 
 - No age, sex, race or notes reach the engine from this server by default
@@ -292,12 +315,15 @@ deployment never rewrites what an old result says.
 
 ## 7. Open questions for the owner
 
-Served in `open_questions` (contract `2026-12-16.2`):
+Served in `open_questions` (contract `2026-12-19.1`):
 
 1. **NONDX** (tissue not diagnostic) is `inconclusive`, not `not_analyzed` /
    `poor_quality`, because the engine did read the slide. Confirm.
 2. **Atypia, phyllodes, meningioma, Langerhans cell histiocytosis and SUSP**
    are `suspicious` (red). Confirm the red band is wanted for them.
+3. **PAP with its follow-up** stays `no_findings_in_scope` (green) while it
+   names a follow-up test needed to rule out carcinoma (section 4.6).
+   Confirm, or report it as `inconclusive` until that test is done.
 
 ### Decided by the owner on 2026-12-16
 

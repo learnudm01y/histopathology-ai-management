@@ -30,7 +30,7 @@
 
 return [
 
-    'contract_version' => '2026-12-16.2',
+    'contract_version' => '2026-12-19.1',
 
     'engine' => [
         'code' => 'model_c',
@@ -227,5 +227,6 @@ return [
     'open_questions' => [
         'NONDX (tissue not diagnostic) is reported as inconclusive, not as not_analyzed/poor_quality: the engine did read the slide. Confirm.',
         'Atypia (ADH, ALH, FEA), phyllodes, meningioma and SUSP are reported as suspicious. Confirm that the red band is wanted for them.',
+        'A breast papillary answer (PAP) names a follow-up test but stays no_findings_in_scope (green). Confirm, or report it as inconclusive until that test is done.',
     ],
 ];

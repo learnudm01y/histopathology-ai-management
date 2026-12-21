@@ -1,0 +1,25 @@
+#!/bin/sh
+# Adds a Co-authored-by trailer for the other GitHub account to every commit.
+# The co-author comes from: git config pair.coauthor "Name <email>"
+# See GITHUB_PAIRING.md.
+
+msg_file="$1"
+source="$2"
+
+# Merge messages are built by git; leave them as they are.
+case "$source" in
+  merge) exit 0 ;;
+esac
+
+coauthor=$(git config --get pair.coauthor)
+[ -z "$coauthor" ] && exit 0
+
+# An account is never its own co-author.
+author_email=$(git config --get user.email)
+case "$coauthor" in
+  *"<$author_email>"*) exit 0 ;;
+esac
+
+# Adds the line once; an identical line already in the message is kept as is.
+git interpret-trailers --in-place --if-exists addIfDifferent \
+  --trailer "Co-authored-by: $coauthor" "$msg_file"

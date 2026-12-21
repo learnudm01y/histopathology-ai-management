@@ -23,7 +23,7 @@ class V2Diagnosis extends Model
         'scale_l0', 'patches', 'run_dir',
         'claude_model', 'claude_session_id', 'prompt', 'raw_output', 'cost_usd',
         'duration_ms', 'num_turns', 'usage',
-        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'confirmatory', 'options', 'error',
+        'summary', 'diagnosis_code', 'diagnosis', 'confidence', 'regions_count', 'sam_refined', 'warnings', 'type_check', 'benign_check', 'stain_note', 'confirmatory', 'options', 'error',
         'started_at', 'finished_at',
         // The portal result's timings and versions (docs/portal/MODEL_C_CONTRACT.md).
         'received_at', 'processing_started_at', 'processing_finished_at', 'result_available_at',
@@ -35,6 +35,8 @@ class V2Diagnosis extends Model
         'usage'       => 'array',
         'warnings'    => 'array',
         'type_check'  => 'array',
+        'benign_check' => 'array',
+        'stain_note'  => 'array',
         'confirmatory' => 'array',
         'options'     => 'array',
         'sam_refined' => 'boolean',
@@ -148,6 +150,33 @@ class V2Diagnosis extends Model
             [$result, $reason] = ['partial', "tumour found; type not confirmed — {$code} on the first reading, "
                 . ($tc['second'] ?? '?') . ' on the independent second'
                 . (($tc['second'] ?? null) === $code ? ' at only ' . ($tc['confidence'] ?? '?') : '') . ' (E-cadherin needed)'];
+        }
+        // A benign answer stands only when the independent readings of the
+        // slide's most cellular places agree (benign_check). When they do not,
+        // the run itself says a myoepithelial stain is needed: on a carcinoma
+        // the tumour was missed by the first reading but the case is left
+        // open, and on a benign slide the case is flagged without need.
+        $bc = $this->benign_check;
+        if (\App\Services\V2DiagnoseRunner::benignOpen($bc) && in_array($code, \App\Services\V2DiagnoseRunner::BENIGN_CHECKED, true)) {
+            $votes = \App\Services\V2DiagnoseRunner::benignVotesText($bc);
+            if ($result === 'wrong') {
+                [$result, $reason] = ['partial', "{$reason}, but the benign answer was not confirmed by independent readings "
+                    . "({$votes}): a myoepithelial stain is needed"];
+            } elseif ($result === 'correct') {
+                [$result, $reason] = ['partial', "{$reason}, but not confirmed by independent readings ({$votes}): "
+                    . 'flagged for a myoepithelial stain without need'];
+            }
+        }
+        // A papillary answer that carried the stain note (by rule, no reading)
+        // did not close a carcinoma as benign: the tumour was missed by the
+        // reading, but the run said a myoepithelial stain was needed first. On
+        // a papilloma that stain is what practice asks anyway, so a right
+        // answer stays right; an answer on normal tissue stays wrong.
+        $sn = $this->stain_note;
+        if (! empty($sn['code']) && strtoupper($sn['code']) === $code && $result === 'wrong'
+            && ! in_array($truth, ['PB', 'Normal'], true)) {
+            [$result, $reason] = ['partial', "{$reason}, but the answer carried the rule's note that a myoepithelial "
+                . 'stain is needed before it is called benign'];
         }
         // The AI left the case open and named the test that settles it; with
         // that test's result entered the case has its final diagnosis. Counted
@@ -264,8 +293,8 @@ class V2Diagnosis extends Model
         };
     }
 
-    /** The agent CLIs a run can be read by: Claude Code (V2 Diagnose) or Codex (Diagnostic 3). */
-    public const ENGINES = ['claude', 'codex'];
+    /** The agent CLIs a run can be read by: Claude Code (V2 Diagnose) Codex (Diagnostic 3), or Gemini (Diagnostic v4). */
+    public const ENGINES = ['claude', 'codex', 'gemini'];
 
     /** Whether Codex (Diagnostic 3) reads this run; every older run is Claude's. */
     public function isCodex(): bool
@@ -273,10 +302,67 @@ class V2Diagnosis extends Model
         return ($this->engine ?? 'claude') === 'codex';
     }
 
+    public function isGemini(): bool
+    {
+        return $this->engine === 'gemini';
+    }
+
+    public static function geminiReady(): bool
+    {
+        $file = config('v2_diagnose.gemini.status_path');
+        $status = json_decode((string) @file_get_contents($file), true);
+        $age = time() - (int) ($status['checkedAt'] ?? 0);
+        return $age >= 0 && $age < 180 && ($status['gemini'] ?? false) === true;
+    }
+
+    public static function publicMessage(?string $message): ?string
+    {
+        if ($message === null) {
+            return null;
+        }
+        return preg_replace('/\b(?:claude|anthropic|codex|openai|gemini|antigravity|gpt-\d|helium|hydrogen)[\w.-]*(?: (?:Code|CLI))?\b/i', 'HCMA-AI', $message);
+    }
+
+    /** Stable public IDs, independent of which options are enabled today. */
+    public static function versionOptions(): array
+    {
+        $versions = [
+            'gemini-helium-low' => 'V3.1',
+            'gemini-helium-medium' => 'V3.2',
+            'gemini-helium-high' => 'V3.3',
+            'gemini-helium-xhigh' => 'V3.4',
+            'gemini-4-hydrogen-low' => 'V3.5',
+            'gemini-4-hydrogen-medium' => 'V3.6',
+            'gemini-4-hydrogen-high' => 'V3.7',
+            'gemini-4-hydrogen-xhigh' => 'V3.8',
+        ];
+        $options = [];
+        $models = self::geminiModels();
+        sort($models);
+        foreach ($models as $i => $id) {
+            $options[$versions[$id] ?? ('V3.' . (103 + $i))] = $id;
+        }
+        ksort($options, SORT_NATURAL);
+        return $options;
+    }
+
+    public static function geminiModels(): array
+    {
+        if (!self::geminiReady()) {
+            return [];
+        }
+        $status = json_decode((string) @file_get_contents(config('v2_diagnose.gemini.status_path')), true);
+        return array_values(array_filter((array) ($status['geminiModels'] ?? []),
+            fn ($id) => is_string($id) && preg_match('/^gemini-[a-z0-9.-]{1,80}$/D', $id)));
+    }
+
     /** The model this run's engine uses when the run names none. */
     public function defaultModel(): string
     {
-        return (string) config($this->isCodex() ? 'v2_diagnose.codex.model' : 'v2_diagnose.claude.model');
+        if ($this->isGemini()) {
+            return $this->options['gemini_model'] ?? self::geminiModels()[0] ?? 'default';
+        }
+        return (string) config('v2_diagnose.' . ($this->engine ?? 'claude') . '.model');
     }
 
     public function isRunning(): bool

@@ -81,6 +81,13 @@
             </a>
         </li>
 
+        <li class="nav-item {{ str_starts_with($routeName ?? '', 'admin.v4-diagnose') ? 'active' : '' }}">
+            <a class="nav-link" href="{{ route('admin.v4-diagnose') }}">
+                <i class="menu-icon mdi mdi-flask-outline"></i>
+                <span class="menu-title">Diagnostic v4</span>
+            </a>
+        </li>
+
         <li class="nav-item {{ str_starts_with($routeName ?? '', 'admin.ai-results') ? 'active' : '' }}">
             <a class="nav-link" href="{{ route('admin.ai-results') }}">
                 <i class="menu-icon mdi mdi-clipboard-text-outline"></i>

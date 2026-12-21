@@ -167,6 +167,33 @@
           @endif
         </div>
       @endif
+      @if(($bc = $run->benign_check) && is_array($bc))
+        {{-- Independent readings of a benign answer from the most cellular places (V2DiagnoseRunner::benignCheck). --}}
+        @php $bs = $bc['status'] ?? ''; @endphp
+        <div class="v2-vs {{ $bs === 'confirmed' ? 'correct' : 'partial' }}" style="margin-top:.4rem">
+          @if($bs === 'confirmed')
+            <b>✓ Benign confirmed</b> — {{ count($bc['readers'] ?? []) }} independent readings of {{ $bc['places'] ?? '?' }} of the most
+            cellular places (each at 20× and 40×), none shown this answer: <b>{{ \App\Services\V2DiagnoseRunner::benignVotesText($bc) }}</b>.
+          @elseif(in_array($bs, ['disputed', 'undetermined'], true))
+            <b>⚠ Benign not confirmed</b> — {{ count($bc['readers'] ?? []) }} independent readings of {{ $bc['places'] ?? '?' }} of the most
+            cellular places gave <b>{{ \App\Services\V2DiagnoseRunner::benignVotesText($bc) }}</b>; this reading gave {{ $bc['first'] ?? '?' }}.
+            A myoepithelial stain (p63, SMMHC or calponin) with CK5/6 is needed before it is called benign.
+          @else
+            Benign check not run: {{ $bc['reason'] ?? 'unknown' }}.
+          @endif
+          @foreach($bc['readers'] ?? [] as $r)
+            <div style="font-size:.85rem;color:#6b6480;margin-top:.2rem">Reading {{ $loop->iteration }}
+              ({{ $r['places'] }} places): <b>{{ $r['verdict'] ?? $r['status'] }}</b> — {{ $r['reason'] ?? '' }}</div>
+          @endforeach
+        </div>
+      @endif
+      @if(! empty($run->stain_note))
+        {{-- A fixed rule, no reading (V2DiagnoseRunner::stainNote). --}}
+        <div class="v2-vs partial" style="margin-top:.4rem">
+          <b>⚑ Myoepithelial stain needed</b> — a papillary lesion is called benign only after a myoepithelial stain
+          ({{ $run->stain_note['stains'] ?? 'p63 or SMMHC, with CK5/6' }}). Added by rule to every papillary answer of this organ, not by the reading.
+        </div>
+      @endif
       @if($run->status === 'completed' && $run->diagnosis_code)
         @php
           $fd = $run->finalDiagnosis();
@@ -175,6 +202,8 @@
           // Open: the AI named a test to settle it — a type it did not confirm, a suspicion, a related type.
           $open = ($v['result'] ?? null) === 'partial'
               || in_array($tsOpen, ['disputed', 'undetermined', 'low_confidence'], true)
+              || \App\Services\V2DiagnoseRunner::benignOpen($run->benign_check)
+              || ! empty($run->stain_note)
               || in_array(strtoupper($run->diagnosis_code), ['SUSP', 'NONDX'], true);
           $defaultTest = $isBreastType ? 'e_cadherin' : 'other';
         @endphp
@@ -250,7 +279,7 @@
         An automated first-pass reading by an AI model, for research. Not a diagnosis; a pathologist decides.</p>
     @elseif($run->status === 'failed')
       <h3>The run failed</h3>
-      <div class="v2-err">{{ $run->error }}</div>
+      <div class="v2-err">{{ \App\Models\V2Diagnosis::publicMessage($run->error) }}</div>
       <p style="font-size:.84rem;color:#6b6480;margin:0">The workflow above shows the step where it stopped.
         “Re-run with the same inputs” starts it again under the same number.</p>
     @else
@@ -296,7 +325,7 @@
     <details style="margin-top:.6rem"><summary style="font-size:.84rem;cursor:pointer">Stage log</summary>
       <div id="evLog" style="margin-top:.4rem">
         @foreach($run->events ?? [] as $e)
-          <div class="v2-ev"><time>{{ substr($e['at'], 11) }}</time>{{ $e['message'] }}</div>
+          <div class="v2-ev"><time>{{ substr($e['at'], 11) }}</time>{{ \App\Models\V2Diagnosis::publicMessage($e['message']) }}</div>
         @endforeach
       </div>
     </details>
@@ -389,7 +418,7 @@ document.addEventListener('toggle', function (e) {
 <script>
 (function () {
   var root = document.getElementById('wf');
-  var P = @json($progress), msg = @json($run->stage_message);
+  var P = @json($progress), msg = @json(\App\Models\V2Diagnosis::publicMessage($run->stage_message));
   var running = @json($run->isRunning());
   var statusUrl = @json(route($dx['route'] . '.status', $run));
   var timer = null, fails = 0, busy = false;

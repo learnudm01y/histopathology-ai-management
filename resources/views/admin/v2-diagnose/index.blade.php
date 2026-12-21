@@ -266,11 +266,25 @@
   <div class="alert alert-danger">@foreach($errors->all() as $e)<div>{{ $e }}</div>@endforeach</div>
 @endif
 
+@php $geminiOffline = $dx['engine'] === 'gemini' && ! \App\Models\V2Diagnosis::geminiReady(); @endphp
+@if($geminiOffline)
+    <div role="status" class="alert alert-warning">HCMA-AI V3 is unavailable. Check the analysis service.</div>
+@endif
 <form method="POST" action="{{ route($dx['route'] . '.store') }}" enctype="multipart/form-data" id="v2form">
   @csrf
-  <div class="v2-launch">
-    <div class="v2-hint">Pick a slide and fill in its clinical context to start a new {{ $dx['title'] }} analysis.</div>
-    <button type="button" class="btn btn-primary" id="openNew">＋ New analysis</button>
+  <div class="v2-launch" style="flex-wrap:wrap;gap:.5rem">
+    @if($dx['engine'] === 'gemini')
+      <span class="v2-hint" style="flex:1">For research only. Use de-identified slide images.</span>
+      <select name="version" aria-label="Analysis version" class="form-control" style="width:auto;height:36px;font-size:14px" @disabled($geminiOffline)>
+        <option value="">HCMA-AI V3 ({{ $geminiOffline ? 'Unavailable' : 'Default' }})</option>
+        @foreach(\App\Models\V2Diagnosis::versionOptions() as $version => $modelId)
+          <option value="{{ $version }}" @selected(old('version') === $version)>HCMA-AI {{ $version }}</option>
+        @endforeach
+      </select>
+    @else
+      <div class="v2-hint">Pick a slide and fill in its clinical context to start a new {{ $dx['title'] }} analysis.</div>
+    @endif
+    <button type="button" class="btn btn-primary" style="background:#078445;border-color:#078445;color:white;height:36px" id="openNew">＋ New analysis</button>
   </div>
 
   {{-- Inside the form, so its fields are sent with it. --}}
@@ -409,7 +423,7 @@
       output: ROI, heatmap, SAM prompts{{ config('v2_diagnose.sam.checkpoint') ? ' + SAM masks' : '' }}.
     </div>
 
-    <button class="btn btn-primary" id="runBtn" style="margin-top:1rem;width:100%">Run {{ $dx['title'] }}</button>
+    <button class="btn btn-primary" id="runBtn" @disabled($geminiOffline) style="margin-top:.5rem;width:100%;background:#078445;border-color:#078445;color:white">Run {{ $dx['title'] }}</button>
   </div>
   </div>
   </div>
@@ -805,7 +819,7 @@
       var pres = [s.site, s.laterality && !(s.site || '').toLowerCase().includes(s.laterality.toLowerCase()) ? s.laterality : null].filter(Boolean).join(' · ');
       var who = [s.sex ? cap(s.sex) : null, s.age != null ? s.age + ' y' : null, s.race].filter(Boolean).join(' · ');
       return '<tr data-id="' + s.id + '" class="' + (s.runs.length ? 'used' : '') + (picked ? ' sel' : '') + '">'
-        + '<td class="v2-a-act"><button type="button" class="v2-go" data-act="run" title="Run {{ $dx['title'] }} on this slide now">▶ Run</button></td>'
+        + '<td class="v2-a-act"><button type="button" class="v2-go" @disabled($geminiOffline) data-act="run" title="Run {{ $dx['title'] }} on this slide now">▶ Run</button></td>'
         + '<td class="v2-a-slide"><div class="v2-id" title="' + esc(s.label) + '">' + esc(s.case || s.label) + '</div>'
           + '<div class="v2-sub">#' + s.id + (s.stain ? ' · ' + esc(s.stain) : '') + '</div>'
           + (who ? '<div class="v2-who">' + esc(who) + '</div>' : '') + '</td>'

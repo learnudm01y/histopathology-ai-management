@@ -12,7 +12,7 @@ here, so that nothing numeric depends on a language model doing arithmetic:
     prepare  RUN              view images, contact sheets, nuclear-density grids, manifest
     density  RUN              rebuild density.json and masks/ for an existing run
     show     RUN P007         print one tile's density grid (0-9) — for the model
-                              (with V2_SANDBOX set, only show/contours/zoom/survey/validate on RUN=.)
+                              (with V2_SANDBOX set, only show/contours/zoom/survey/atlas/validate on RUN=.)
     zoom     RUN P007 X Y     a full-resolution crop around view px (X, Y) -> RUN/zoom/ — for the model
     survey   RUN [N]          N crops spread over the dense parts of the whole slide -> RUN/zoom/ — for the model
     contours RUN P007 [--level 0.55]
@@ -22,6 +22,15 @@ here, so that nothing numeric depends on a language model doing arithmetic:
                               N places spread over the invasive tumour the first reading drew, dealt
                               out to R independent type-check readers, each place at 20x and 40x
                               -> RUN/typecheck/rK/ (never for the model's own session)
+    benigncrops RUN [N] [--readers R] [--slide S]
+                              N of the most cellular places of the whole slide, dealt out to R
+                              independent readers checking a benign answer, each at 20x and 40x
+                              -> RUN/benigncheck/rK/ (never for the model's own session)
+    atlas    RUN N [N ...] [--hi] | RUN list
+                              reference plates (one ductal and one lobular place of one laboratory,
+                              side by side) -> RUN/atlas/, only on a run given an atlas (RUN/atlas.json)
+                              and only after result.json holds the reading's own type (atlas.before)
+                              — for the model (Diagnostic 3, skill breast-type-atlas)
     validate RUN              check RUN/result.json against the contract; exit 1 on errors
     finalize RUN [--sam-ckpt ...]
                               validate, (optionally) refine with SAM, convert to level-0
@@ -41,10 +50,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 
@@ -727,9 +738,36 @@ def zoom_crop(run: str, tiles: dict, pid: str, x: float, y: float, tiling: dict 
     return {"tile": pid, "image": name, "view_box": vb}
 
 
+def zoom_crop_hi(run: str, tiles: dict, pid: str, x: float, y: float) -> dict:
+    """A 40x crop (TYPE_CROP_MPP, 250 um across) of the tile centred on (x, y) in view px.
+
+    Cell borders, the gaps between cells and intracytoplasmic lumina are read
+    at 40x; the 20x zoom shows the architecture. Read from the slide, so only
+    a run whose tiles are cut from it (format 2) has it.
+    """
+    t = tiles.get(pid)
+    if not t:
+        out({"error": f"unknown tile {pid}"}, 1)
+    tiling = load(os.path.join(run, "tiling.json")) if os.path.isfile(os.path.join(run, "tiling.json")) else {}
+    if not tiling.get("stored_px"):
+        out({"error": "40x crops need the slide, which this run does not read from; use the plain zoom"}, 1)
+    slide = _slide_for_crops(run, tiling)
+    base = float(tiling.get("base_mpp") or slide.properties.get("openslide.mpp-x") or TYPE_CROP_MPP)
+    per_view = t["size_l0"] / VIEW_PX                        # level-0 px per view px
+    x = min(max(float(x), 0.0), float(VIEW_PX))
+    y = min(max(float(y), 0.0), float(VIEW_PX))
+    x0, y0 = t["x"] + x * per_view, t["y"] + y * per_view
+    os.makedirs(os.path.join(run, "zoom"), exist_ok=True)
+    name = f"zoom/{pid}_{int(x)}_{int(y)}_40x.jpg"
+    type_crop(slide, base, x0, y0, os.path.join(run, name), TYPE_CROP_MPP)
+    half = TYPE_CROP_PX * max(1.0, TYPE_CROP_MPP / base) / 2 / per_view   # half the crop, in view px
+    vb = [round(x - half), round(y - half), round(x + half), round(y + half)]
+    return {"tile": pid, "image": name, "view_box": vb, "mpp": max(TYPE_CROP_MPP, base)}
+
+
 def cmd_zoom(a) -> None:
     tiles = {t["id"]: t for t in load(os.path.join(a.run, "manifest.json"))["tiles"]}
-    z = zoom_crop(a.run, tiles, a.tile, a.x, a.y)
+    z = zoom_crop_hi(a.run, tiles, a.tile, a.x, a.y) if a.hi else zoom_crop(a.run, tiles, a.tile, a.x, a.y)
     out({"ok": True, **z, "note": f"covers view px {z['view_box']} of {a.tile}; coordinates you return stay in view px"})
 
 
@@ -882,8 +920,6 @@ def cmd_typecrops(a) -> None:
     cells. One reader on twelve 250 um crops saw too little: it hedged on right
     answers and called the other type where a crop fell on loose cells (2026-12-07).
     """
-    import openslide
-    import shutil
     final = load(os.path.join(a.run, "final.json"))
     dpath = os.path.join(a.run, "density.json")
     density = load(dpath)["tiles"] if os.path.isfile(dpath) else {}
@@ -894,10 +930,18 @@ def cmd_typecrops(a) -> None:
     points = type_points(final, density, max(1, min(48, a.n)))
     if not points:
         out({"error": "the first reading marked no invasive tumour to check"}, 1)
-    readers = max(1, min(a.readers, len(points)))
+    out(deal_crops(a.run, path, tiling, points, a.readers, "typecheck"))
+
+
+def deal_crops(run: str, path: str, tiling: dict, points: list, readers: int, name: str) -> dict:
+    """Cut each place at 20x and 40x into RUN/<name>/rK/, the places dealt out
+    in turn between the readers. Returns what the checks' runner reads."""
+    import openslide
+    import shutil
+    readers = max(1, min(readers, len(points)))
     slide = openslide.OpenSlide(path)
     base = float(tiling.get("base_mpp") or slide.properties.get("openslide.mpp-x") or 0.25)
-    folder = os.path.join(a.run, "typecheck")
+    folder = os.path.join(run, name)
     if os.path.isdir(folder):
         shutil.rmtree(folder)
     out_readers = []
@@ -910,8 +954,211 @@ def cmd_typecrops(a) -> None:
             type_crop(slide, base, x, y, os.path.join(sub, f"site_{n:02d}_40x.jpg"), TYPE_CROP_MPP)
             sites.append({"site": f"site_{n:02d}", "tile": pid, "x_l0": round(x), "y_l0": round(y)})
         out_readers.append({"folder": f"r{k + 1}", "sites": sites})
-    out({"ok": True, "readers": out_readers, "px": TYPE_CROP_PX,
-         "ctx_mpp": max(TYPE_CTX_MPP, base), "hi_mpp": max(TYPE_CROP_MPP, base)})
+    return {"ok": True, "readers": out_readers, "px": TYPE_CROP_PX,
+            "ctx_mpp": max(TYPE_CTX_MPP, base), "hi_mpp": max(TYPE_CROP_MPP, base)}
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# benigncrops — the crops an independent check of a benign answer sees
+# ═════════════════════════════════════════════════════════════════════════════
+
+BENIGN_SKIP_KINDS = {"fat", "background", "lymphoid", "necrosis"}
+BENIGN_SKIP_LABELS = {"lymphoid", "necrosis"}
+
+
+def benign_points(final: dict, density: dict, n: int) -> list:
+    """n of the most cellular places of the whole slide, for a check of a benign answer.
+
+    A benign answer is a statement about the most cellular epithelium on the
+    slide, so the places are where the large nuclei are densest (density.json
+    leaves lymphocytes out), spread by k-means over slide position, each
+    cluster giving its densest cell: a focal lesion is looked at wherever it
+    lies. Tiles the first reading called fat, background, lymphoid or necrosis,
+    and regions it drew as lymphoid or necrosis, give no place. Nothing else
+    the first reading said is used: its answer does not choose the places.
+    Returns [(tile id, x_l0, y_l0)]."""
+    tiles = {t["id"]: t for t in final.get("tiles", []) if t.get("tissue") not in BENIGN_SKIP_KINDS}
+    skip = [g["box"] for g in final.get("regions") or [] if g.get("label") in BENIGN_SKIP_LABELS and g.get("box")]
+    for level in (0.4, 0.2):
+        cells = []
+        for pid, t in tiles.items():
+            g = density.get(pid)
+            if not g:
+                continue
+            step = t["size_l0"] / GRID
+            for r in range(GRID):
+                for c in range(GRID):
+                    v = float(g[r][c])
+                    if v < level:
+                        continue
+                    x, y = t["x"] + (c + 0.5) * step, t["y"] + (r + 0.5) * step
+                    if not any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in skip):
+                        cells.append((pid, x, y, v))
+        if len(cells) >= n:
+            break
+    if not cells:
+        return []
+    xy = np.array([[c[1], c[2]] for c in cells], np.float64)
+    val = np.array([c[3] for c in cells])
+    k = min(n, len(cells))
+    seeds = [int(np.argmax(val))]
+    dist = np.hypot(*(xy - xy[seeds[0]]).T)
+    while len(seeds) < k:
+        seeds.append(int(np.argmax(dist)))
+        dist = np.minimum(dist, np.hypot(*(xy - xy[seeds[-1]]).T))
+    centres = xy[seeds].copy()
+    for _ in range(25):
+        lab = np.argmin(((xy[:, None, :] - centres[None]) ** 2).sum(-1), axis=1)
+        for j in range(k):
+            if (lab == j).any():
+                centres[j] = xy[lab == j].mean(0)
+    picks = []
+    for j in range(k):
+        idx = np.nonzero(lab == j)[0]
+        if idx.size:
+            i = idx[np.argmax(val[idx])]
+            picks.append((val[i], cells[i]))
+    picks.sort(key=lambda p: -p[0])
+    return [(c[0], c[1], c[2]) for _, c in picks]
+
+
+def cmd_benigncrops(a) -> None:
+    """Places of the most cellular tissue for the benign check, split between
+    independent readers: RUN/benigncheck/rK/site_NN_20x.jpg and _40x.jpg."""
+    final = load(os.path.join(a.run, "final.json"))
+    dpath = os.path.join(a.run, "density.json")
+    density = load(dpath)["tiles"] if os.path.isfile(dpath) else {}
+    tiling = load(os.path.join(a.run, "tiling.json")) if os.path.isfile(os.path.join(a.run, "tiling.json")) else {}
+    path = a.slide or tiling.get("slide_file")
+    if not path or not os.path.isfile(path):
+        out({"error": "the slide is not available to cut the benign-check crops from"}, 1)
+    points = benign_points(final, density, max(1, min(48, a.n)))
+    if not points:
+        out({"error": "the slide has no cellular tissue to check"}, 1)
+    out(deal_crops(a.run, path, tiling, points, a.readers, "benigncheck"))
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# reference atlas (Diagnostic 3, skill breast-type-atlas)
+# ═════════════════════════════════════════════════════════════════════════════
+# The application writes RUN/atlas.json when a run is given an atlas: where the
+# atlas is, its hash (V2DiagnoseRunner::atlasHash) and its core plates. A plate
+# asked for is checked against that hash, then copied into RUN/atlas/: what is
+# there is what the reading was shown. Plates are given only after the reading
+# has written its own type, so the comparison never replaces the reading.
+
+ATLAS_FILE = "atlas.json"
+ATLAS_OUT = "atlas"
+ATLAS_CODES = {"IDC", "ILC", "MIXED"}
+ATLAS_COMPARISON_MAX = 400
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def atlas_hash(root: str) -> str:
+    """sha256 over "<relative path>  <sha256>" lines of every file, sorted (V2DiagnoseRunner::atlasHash)."""
+    lines = []
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            path = os.path.join(dirpath, f)
+            lines.append(f"{os.path.relpath(path, root).replace(os.sep, '/')}  {_sha256_file(path)}")
+    return hashlib.sha256(("\n".join(sorted(lines)) + "\n").encode()).hexdigest()
+
+
+def _atlas_before_ok(r) -> bool:
+    b = r.get("atlas") if isinstance(r, dict) else None
+    return (isinstance(b, dict) and isinstance(b.get("before"), str) and bool(CODE_RE.match(b["before"]))
+            and isinstance(b.get("before_basis"), str) and bool(b["before_basis"].strip())
+            and not PLACEHOLDER_RE.match(b["before_basis"].strip()))
+
+
+def _plate_numbers(args: list) -> list:
+    wanted = []
+    for a in args:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", a)
+        if not m:
+            out({"error": f"'{a}': give plate numbers (7) or ranges (1-12), or 'list'"}, 1)
+        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+        wanted += [n for n in range(lo, hi + 1) if n not in wanted]
+    return wanted
+
+
+def cmd_atlas(a) -> None:
+    path = os.path.join(a.run, ATLAS_FILE)
+    if not os.path.isfile(path):
+        out({"error": "this run was not given a reference atlas"}, 1)
+    cfg = load(path)
+    root = str(cfg.get("root") or "")
+    if not os.path.isdir(root) or atlas_hash(root) != cfg.get("sha256"):
+        out({"error": "the reference atlas does not match the one this run was given"}, 1)
+    idx = load(os.path.join(root, "index.json"))
+    rpath = os.path.join(a.run, "result.json")
+    try:
+        r = load(rpath) if os.path.isfile(rpath) else {}
+    except Exception:  # noqa: BLE001
+        r = {}
+    if not _atlas_before_ok(r):
+        out({"error": 'your own reading comes first: add "atlas": {"before": "<the type you have reached, e.g. '
+                      'IDC>", "before_basis": "<what it rests on>"} to result.json, then ask for plates'}, 1)
+
+    def side(s: dict) -> str:
+        return f"{s['label']} ({s['confirmation']}): {s['caption']}"
+
+    plates = {p["n"]: p for p in idx["plates"]}
+    if a.plates == ["list"]:
+        out({"ok": True, "core": idx.get("core", []),
+             "plates": [{"n": p["n"], "lab": p["lab"], "left": side(p["left"]), "right": side(p["right"])}
+                        for p in idx["plates"]],
+             "note": "left is always ductal (IDC), right lobular (ILC); the two sides of a plate come from one "
+                     "laboratory; add --hi for 40x"})
+    wanted = _plate_numbers(a.plates)
+    bad = [n for n in wanted if n not in plates]
+    if not wanted or bad:
+        out({"error": f"no plate {bad[0] if bad else ''}: plates are 1-{max(plates)}"}, 1)
+    mag = "40x" if a.hi else "20x"
+    os.makedirs(os.path.join(a.run, ATLAS_OUT), exist_ok=True)
+    shown = []
+    for n in wanted:
+        p = plates[n]
+        name = f"{ATLAS_OUT}/plate_{n:02d}_{mag}.jpg"
+        shutil.copyfile(os.path.join(root, p["files"][mag]["file"]), os.path.join(a.run, name))
+        shown.append({"n": n, "image": name, "lab": p["lab"], "left": side(p["left"]), "right": side(p["right"])})
+    out({"ok": True, "images": [s["image"] for s in shown], "plates": shown,
+         "note": "view every image listed; left is ductal (IDC), right lobular (ILC), both from one laboratory; "
+                 "compare architecture and how the cells hold together, never colour"})
+
+
+def atlas_errors(run: str, r: dict, code: str) -> list:
+    """What a reading given the atlas still owes when it gives a carcinoma type (or wrote an atlas block)."""
+    errors = []
+    cfg = load(os.path.join(run, ATLAS_FILE))
+    b = r.get("atlas")
+    if not isinstance(b, dict):
+        return ['atlas: this run has the reference atlas and gives a carcinoma type: write the "atlas" block '
+                '(before, before_basis, plates, after, comparison) as the skill breast-type-atlas sets out']
+    if not _atlas_before_ok(r):
+        errors.append("atlas.before: the type you had reached before the plates (a diagnosis code), and "
+                      "atlas.before_basis: what it rested on")
+    if not isinstance(b.get("after"), str) or b["after"].strip().upper() != code.strip().upper():
+        errors.append(f"atlas.after: the type after the comparison; it must equal diagnosis_code ({code})")
+    c = b.get("comparison")
+    if not isinstance(c, str) or not c.strip() or PLACEHOLDER_RE.match(c.strip()):
+        errors.append("atlas.comparison: which column your invasive areas resembled and why, and what changed")
+    elif len(c) > ATLAS_COMPARISON_MAX:
+        errors.append(f"atlas.comparison: at most {ATLAS_COMPARISON_MAX} characters")
+    if not isinstance(b.get("plates"), str) or not b["plates"].strip():
+        errors.append('atlas.plates: the plates you viewed, e.g. "1-12 (20x); 3 8 11 (40x)"')
+    missing = [n for n in cfg.get("core", []) if not os.path.isfile(os.path.join(run, ATLAS_OUT, f"plate_{n:02d}_20x.jpg"))]
+    if missing:
+        errors.append("atlas: cut and view the core plates first (" + " ".join(str(n) for n in missing)
+                      + " at 20x are missing)")
+    return errors
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1126,6 +1373,9 @@ def validate(run: str, box_rule: bool = True) -> tuple[dict | None, list, list]:
 
     if not r.get("regions"):
         warnings.append("no regions were returned")
+    if os.path.isfile(os.path.join(run, ATLAS_FILE)) and isinstance(code, str) \
+            and (code.strip().upper() in ATLAS_CODES or "atlas" in r):
+        errors += atlas_errors(run, r, code)
     return r, errors, warnings
 
 
@@ -1736,10 +1986,16 @@ def main() -> None:
     p.add_argument("--level", type=float, default=0.55)
     p = sub.add_parser("zoom"); p.add_argument("run"); p.add_argument("tile")
     p.add_argument("x", type=float); p.add_argument("y", type=float)
+    p.add_argument("--hi", action="store_true", help="40x (0.25 um/px, 250 um across) instead of 20x")
     p = sub.add_parser("survey"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=12)
+    p = sub.add_parser("atlas"); p.add_argument("run"); p.add_argument("plates", nargs="+")
+    p.add_argument("--hi", action="store_true", help="40x plates instead of 20x")
     p = sub.add_parser("validate"); p.add_argument("run")
     p = sub.add_parser("export"); p.add_argument("run")
     p = sub.add_parser("typecrops"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=24)
+    p.add_argument("--readers", type=int, default=3)
+    p.add_argument("--slide", default="", help="the slide to cut from, when the run's own copy is gone")
+    p = sub.add_parser("benigncrops"); p.add_argument("run"); p.add_argument("n", type=int, nargs="?", default=18)
     p.add_argument("--readers", type=int, default=3)
     p.add_argument("--slide", default="", help="the slide to cut from, when the run's own copy is gone")
     p = sub.add_parser("finalize"); p.add_argument("run")
@@ -1751,13 +2007,14 @@ def main() -> None:
     # read-only helpers run, and only on the folder the session was started
     # in: no other run's tiles or answer, no tiling or finalizing of its own.
     if os.environ.get("V2_SANDBOX"):
-        if a.cmd not in ("show", "contours", "zoom", "survey", "validate"):
+        if a.cmd not in ("show", "contours", "zoom", "survey", "atlas", "validate"):
             out({"error": f"'{a.cmd}' is not available in the analysis session"}, 1)
         if os.path.realpath(a.run) != os.path.realpath(os.getcwd()):
             out({"error": "the run folder must be '.'"}, 1)
     try:
         {"estimate-mpp": cmd_estimate_mpp, "tile": cmd_tile, "prepare": cmd_prepare, "density": cmd_density, "show": cmd_show, "contours": cmd_contours, "zoom": cmd_zoom, "survey": cmd_survey,
-         "validate": cmd_validate, "export": cmd_export, "typecrops": cmd_typecrops, "finalize": cmd_finalize}[a.cmd](a)
+         "atlas": cmd_atlas, "validate": cmd_validate, "export": cmd_export, "typecrops": cmd_typecrops,
+         "benigncrops": cmd_benigncrops, "finalize": cmd_finalize}[a.cmd](a)
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001
