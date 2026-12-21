@@ -1752,9 +1752,9 @@ class V2DiagnoseTest extends TestCase
         Queue::assertNothingPushed();
         try {
             file_put_contents($status, json_encode(['gemini' => true, 'checkedAt' => time(), 'geminiModels' => ['gemini-helium-high']]));
-            $this->get('/admin/v4-diagnose')->assertOk()->assertSee('HCMA-AI V3.3')->assertDontSee('gemini-helium-high')->assertDontSee('Gemini');
+            $this->get('/admin/v4-diagnose')->assertOk()->assertSee('HCMA-AI V3')->assertDontSee('HCMA-AI V3.')->assertDontSee('gemini-helium-high')->assertDontSee('Gemini');
             $this->post('/admin/v4-diagnose', $body + ['version' => 'V3.999'])->assertSessionHasErrors('version');
-            $response = $this->post('/admin/v4-diagnose', $body + ['version' => 'V3.3']);
+            $response = $this->post('/admin/v4-diagnose', $body + ['version' => 'V3']);
             $run = V2Diagnosis::sole();
             $this->assertSame('gemini-helium-high', $run->defaultModel());
             $response->assertRedirect("/admin/v4-diagnose/{$run->id}");

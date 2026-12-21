@@ -48,6 +48,10 @@ class V2DiagnoseRunner
         if ($run->isRunning()) {
             throw new \RuntimeException("Run #{$run->id} is still {$run->status}.");
         }
+        if ($run->isGemini()) {
+            $model = V2Diagnosis::preferredGeminiModel() ?? throw new \RuntimeException('HCMA-AI V3 is unavailable.');
+            $run->options = array_replace($run->options ?? [], ['gemini_model' => $model]);
+        }
         $dir = $this->runDir($run);
         $kept = null;
         if (is_dir($dir)) {
@@ -158,8 +162,8 @@ class V2DiagnoseRunner
         $free = (float) @disk_free_space(dirname($final));
         if ($free > 0 && $free - $reserve < 3 * 1024 ** 3) {
             File::deleteDirectory($build);
-            throw new \RuntimeException(sprintf('Not enough disk space to prepare this slide: it needs about %.1f GB '
-                . 'and %.1f GB are free.', $reserve / 1024 ** 3, $free / 1024 ** 3));
+            throw new \RuntimeException(sprintf('Not enough disk space to prepare this slide: it needs about %.1f GiB including the safety reserve '
+                . 'and %.1f GiB are free.', 3 + $reserve / 1024 ** 3, $free / 1024 ** 3));
         }
         $seconds = [];
         try {

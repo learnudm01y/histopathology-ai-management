@@ -495,7 +495,7 @@ class V2DiagnoseController extends Controller
             'clinical_notes' => $v['clinical_notes'] ?? null,
             'wsi_path'       => $wsiPath,
             'engine'         => $this->engine(),
-            'options'        => isset($v['version']) ? ['gemini_model' => $versions[$v['version']]] : null,
+            'options'        => isset($versions['V3']) ? ['gemini_model' => $versions['V3']] : null,
             'status'         => 'queued',
         ]);
         $run->stage('queued', 'Queued — waiting for a ' . self::portal()['title'] . ' worker.');

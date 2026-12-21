@@ -33,8 +33,8 @@ return [
     // Portal runs go on their own queue, which the V2 workers serve first.
     'queue' => env('DEMO_PORTAL_QUEUE', 'v2-portal'),
 
-    // New portal analyses accepted per day (UTC); beyond it the API answers 429.
-    'daily_limit' => (int) env('DEMO_PORTAL_DAILY_LIMIT', 40),
+    // Maximum outstanding portal analyses; beyond it the API answers 429.
+    'queue_limit' => (int) env('DEMO_PORTAL_QUEUE_LIMIT', 40),
 
     // Regions returned per result, strongest first.
     'max_regions' => 12,

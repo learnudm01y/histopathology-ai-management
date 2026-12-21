@@ -65,17 +65,19 @@ class DemoPortalController extends Controller
         $model = $in['model'] ?? null;
         $engine = $in['engine'] ?? 'claude';
         if ($run = $this->analyses->find($in['reference'])) {
-            if (($run->engine ?? 'claude') !== $engine || ($run->options['gemini_model'] ?? null) !== $model) {
+            if (($run->engine ?? 'claude') !== $engine || ($model !== null && ($run->options['gemini_model'] ?? null) !== $model)) {
                 return $this->error('ENGINE_CONFLICT', 'This reference belongs to another engine or model.', 409);
             }
             return response()->json(['data' => $this->analyses->status($run)], 200);
         }
-        if ($engine === 'gemini' && ! \App\Models\V2Diagnosis::geminiReady()) {
+        $preferred = $engine === 'gemini' ? \App\Models\V2Diagnosis::preferredGeminiModel() : null;
+        if ($engine === 'gemini' && $preferred === null) {
             return $this->error('ENGINE_UNAVAILABLE', 'The requested engine is unavailable.', 503);
         }
-        if ($model !== null && !in_array($model, \App\Models\V2Diagnosis::geminiModels(), true)) {
+        if ($model !== null && $model !== $preferred) {
             return $this->error('MODEL_UNAVAILABLE', 'The selected model is unavailable.', 422);
         }
+        $model = $preferred;
         // Only what the contract lists goes to the engine; the text sent never does.
         [$organ, $stain, $refused] = $this->analyses->admit($in['organ'], $in['stain']);
         if ($refused) {
@@ -86,11 +88,11 @@ class DemoPortalController extends Controller
             return $this->error('SLIDE_NOT_READABLE', 'The slide cannot be read from the hand-over folder.', 422);
         }
         if ($this->analyses->atCapacity()) {
-            return $this->error('CAPACITY_REACHED', 'The daily analysis capacity has been reached. Try again tomorrow.', 429);
+            return $this->error('CAPACITY_REACHED', 'The analysis queue is full. Try again later.', 429);
         }
 
         [$run, $created] = $this->analyses->submit($in['reference'], $slide, $organ, $stain, $engine, $model);
-        if (($run->engine ?? 'claude') !== $engine || ($run->options['gemini_model'] ?? null) !== $model) {
+        if (($run->engine ?? 'claude') !== $engine || ($model !== null && ($run->options['gemini_model'] ?? null) !== $model)) {
             return $this->error('ENGINE_CONFLICT', 'This reference belongs to another engine or model.', 409);
         }
         return response()->json(['data' => $this->analyses->status($run)], $created ? 202 : 200);

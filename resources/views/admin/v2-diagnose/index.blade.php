@@ -276,10 +276,7 @@
     @if($dx['engine'] === 'gemini')
       <span class="v2-hint" style="flex:1">For research only. Use de-identified slide images.</span>
       <select name="version" aria-label="Analysis version" class="form-control" style="width:auto;height:36px;font-size:14px" @disabled($geminiOffline)>
-        <option value="">HCMA-AI V3 ({{ $geminiOffline ? 'Unavailable' : 'Default' }})</option>
-        @foreach(\App\Models\V2Diagnosis::versionOptions() as $version => $modelId)
-          <option value="{{ $version }}" @selected(old('version') === $version)>HCMA-AI {{ $version }}</option>
-        @endforeach
+        <option value="V3">HCMA-AI V3</option>
       </select>
     @else
       <div class="v2-hint">Pick a slide and fill in its clinical context to start a new {{ $dx['title'] }} analysis.</div>

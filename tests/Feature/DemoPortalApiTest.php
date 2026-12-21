@@ -64,7 +64,7 @@ class DemoPortalApiTest extends TestCase
             'v2_diagnose.runs_dir'    => $this->runs,
             'demo_portal.token'       => self::TOKEN,
             'demo_portal.slide_roots' => [$this->handoff . '/'],
-            'demo_portal.daily_limit' => 5,
+            'demo_portal.queue_limit' => 5,
         ]);
     }
 
@@ -116,7 +116,7 @@ class DemoPortalApiTest extends TestCase
         Queue::fake();
         $file = $this->handoff . '/availability.json';
         config(['v2_diagnose.gemini.status_path' => $file]);
-        $submit = fn ($model = 'gemini-test') => $this->api()->postJson('/api/v1/demo/analyses', [
+        $submit = fn ($model = 'gemini-helium-xhigh') => $this->api()->postJson('/api/v1/demo/analyses', [
             'reference' => 'DM-1', 'organ' => 'breast', 'stain' => 'H&E', 'engine' => 'gemini', 'model' => $model,
             'slide_path' => $this->handoff . '/DM-1/slide.svs',
         ]);
@@ -124,9 +124,13 @@ class DemoPortalApiTest extends TestCase
         file_put_contents($file, json_encode(['checkedAt' => time()-240, 'gemini' => true]));
         $submit()->assertStatus(503);
         Queue::assertNothingPushed();
-        file_put_contents($file, json_encode(['checkedAt' => time(), 'gemini' => true, 'geminiModels' => ['gemini-test']]));
+        file_put_contents($file, json_encode(['checkedAt' => time(), 'gemini' => true, 'geminiModels' => ['gemini-4-hydrogen-xhigh', 'gemini-helium-high', 'gemini-helium-xhigh']]));
         $submit('gemini-invalid')->assertStatus(422);
-        $submit()->assertStatus(202)->assertJsonPath('data.reader', 'v3')->assertJsonPath('data.model', 'HCMA-AI V3');
+        $submit('gemini-helium-high')->assertStatus(422);
+        $this->api()->postJson('/api/v1/demo/analyses', [
+            'reference' => 'DM-1', 'organ' => 'breast', 'stain' => 'H&E', 'engine' => 'gemini',
+            'slide_path' => $this->handoff . '/DM-1/slide.svs',
+        ])->assertStatus(202)->assertJsonPath('data.reader', 'v3')->assertJsonPath('data.model', 'HCMA-AI V3');
         unlink($file);
         $submit()->assertOk()->assertJsonPath('data.reader', 'v3');
         $this->submit()->assertStatus(409);
@@ -134,7 +138,7 @@ class DemoPortalApiTest extends TestCase
         Queue::assertPushed(RunV2Diagnosis::class, 1);
         $run = V2Diagnosis::firstOrFail();
         $this->assertSame('gemini', $run->engine);
-        $this->assertSame('gemini-test', $run->defaultModel());
+        $this->assertSame('gemini-helium-xhigh', $run->defaultModel());
         $submit('gemini-other')->assertStatus(409);
         $portal = \App\Http\Controllers\Admin\V2DiagnoseController::portalOf($run);
         $this->assertSame('admin.v4-diagnose', $portal['route']);
@@ -202,12 +206,14 @@ class DemoPortalApiTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    public function test_the_daily_limit_answers_429(): void
+    public function test_the_queue_limit_answers_429(): void
     {
         Queue::fake();
-        config(['demo_portal.daily_limit' => 1]);
+        config(['demo_portal.queue_limit' => 1]);
         $this->submit('DM-1')->assertStatus(202);
         $this->submit('DM-9')->assertStatus(429)->assertJsonPath('error.code', 'CAPACITY_REACHED');
+        V2Diagnosis::firstOrFail()->update(['status' => 'failed']);
+        $this->submit('DM-9')->assertStatus(202);
         // A reference already started is still answered.
         $this->submit('DM-1')->assertStatus(200);
     }
