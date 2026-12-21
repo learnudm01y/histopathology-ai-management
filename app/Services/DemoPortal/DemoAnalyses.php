@@ -59,12 +59,12 @@ class DemoAnalyses
         return null;
     }
 
-    /** True when today's portal runs have reached the daily limit. */
+    /** Bound outstanding work independently of the portal's account allowances. */
     public function atCapacity(): bool
     {
         return V2Diagnosis::where('origin', self::ORIGIN)
-            ->where('created_at', '>=', now('UTC')->startOfDay())
-            ->count() >= max(0, (int) config('demo_portal.daily_limit'));
+            ->whereIn('status', V2Diagnosis::RUNNING)
+            ->count() >= max(0, (int) config('demo_portal.queue_limit'));
     }
 
     /**

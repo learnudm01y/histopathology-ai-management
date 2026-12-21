@@ -309,10 +309,7 @@ class V2Diagnosis extends Model
 
     public static function geminiReady(): bool
     {
-        $file = config('v2_diagnose.gemini.status_path');
-        $status = json_decode((string) @file_get_contents($file), true);
-        $age = time() - (int) ($status['checkedAt'] ?? 0);
-        return $age >= 0 && $age < 180 && ($status['gemini'] ?? false) === true;
+        return self::preferredGeminiModel() !== null;
     }
 
     public static function publicMessage(?string $message): ?string
@@ -323,44 +320,39 @@ class V2Diagnosis extends Model
         return preg_replace('/\b(?:claude|anthropic|codex|openai|gemini|antigravity|gpt-\d|helium|hydrogen)[\w.-]*(?: (?:Code|CLI))?\b/i', 'HCMA-AI', $message);
     }
 
-    /** Stable public IDs, independent of which options are enabled today. */
     public static function versionOptions(): array
     {
-        $versions = [
-            'gemini-helium-low' => 'V3.1',
-            'gemini-helium-medium' => 'V3.2',
-            'gemini-helium-high' => 'V3.3',
-            'gemini-helium-xhigh' => 'V3.4',
-            'gemini-4-hydrogen-low' => 'V3.5',
-            'gemini-4-hydrogen-medium' => 'V3.6',
-            'gemini-4-hydrogen-high' => 'V3.7',
-            'gemini-4-hydrogen-xhigh' => 'V3.8',
-        ];
-        $options = [];
-        $models = self::geminiModels();
-        sort($models);
-        foreach ($models as $i => $id) {
-            $options[$versions[$id] ?? ('V3.' . (103 + $i))] = $id;
-        }
-        ksort($options, SORT_NATURAL);
-        return $options;
+        $model = self::preferredGeminiModel();
+
+        return $model === null ? [] : ['V3' => $model];
     }
 
-    public static function geminiModels(): array
+    public static function preferredGeminiModel(): ?string
     {
-        if (!self::geminiReady()) {
-            return [];
-        }
         $status = json_decode((string) @file_get_contents(config('v2_diagnose.gemini.status_path')), true);
-        return array_values(array_filter((array) ($status['geminiModels'] ?? []),
-            fn ($id) => is_string($id) && preg_match('/^gemini-[a-z0-9.-]{1,80}$/D', $id)));
+        $age = time() - (int) ($status['checkedAt'] ?? 0);
+        if ($age < 0 || $age >= 180 || ($status['gemini'] ?? false) !== true) {
+            return null;
+        }
+        $available = (array) ($status['geminiModels'] ?? []);
+        // Prefer the strongest available family and its highest reasoning level.
+        foreach (['4-carbon', '4-neon', 'helium', '4-helium', '4-hydrogen'] as $family) {
+            foreach (['xhigh', 'high'] as $level) {
+                $id = "gemini-{$family}-{$level}";
+                if (in_array($id, $available, true)) {
+                    return $id;
+                }
+            }
+        }
+
+        return null;
     }
 
     /** The model this run's engine uses when the run names none. */
     public function defaultModel(): string
     {
         if ($this->isGemini()) {
-            return $this->options['gemini_model'] ?? self::geminiModels()[0] ?? 'default';
+            return $this->options['gemini_model'] ?? self::preferredGeminiModel() ?? throw new \RuntimeException('HCMA-AI V3 is unavailable.');
         }
         return (string) config('v2_diagnose.' . ($this->engine ?? 'claude') . '.model');
     }
