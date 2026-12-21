@@ -169,7 +169,7 @@ class V2DiagnoseRunner
             // survey read their full-resolution crops from it during the analysis.
             $slide = 'slide.' . strtolower(pathinfo($wsi, PATHINFO_EXTENSION) ?: 'svs');
             $t0 = microtime(true);
-            $this->placeSlide($wsi, "{$build}/{$slide}", $run);
+            PortalStep::measure($run, 'fetch', fn () => $this->placeSlide($wsi, "{$build}/{$slide}", $run));
             $seconds['fetch'] = round(microtime(true) - $t0, 1);
 
             // The whole slide, every tile that holds tissue — not patch_extract.py,
@@ -182,13 +182,13 @@ class V2DiagnoseRunner
                 $this->mark($run, 'tiling', 'Finding the tissue on the slide');
             }
             $t0 = microtime(true);
-            $result = $this->python([
+            $result = PortalStep::measure($run, 'tiling', fn () => $this->python([
                 base_path('scripts/v2_tools.py'), 'tile', $build, "{$build}/{$slide}",
                 '--patch', (string) $t['patch_size'],
                 '--mpp', (string) $t['target_mpp'],
                 '--workers', (string) max(1, $t['workers']),
                 '--stored-px', (string) $t['stored_px'],
-            ], 6 * 3600, false, $env);
+            ], 6 * 3600, false, $env));
             $seconds['tile'] = round(microtime(true) - $t0, 1);
             if (empty($result['patches_extracted'])) {
                 throw new \RuntimeException('Tiling produced no tissue tiles.');
@@ -202,7 +202,7 @@ class V2DiagnoseRunner
                 $this->mark($run, 'preparing', 'Building the view images the AI model will read');
             }
             $t0 = microtime(true);
-            $this->python([base_path('scripts/v2_tools.py'), 'prepare', $build], 3600, false, $env);
+            PortalStep::measure($run, 'prepare', fn () => $this->python([base_path('scripts/v2_tools.py'), 'prepare', $build], 3600, false, $env));
             $seconds['prepare'] = round(microtime(true) - $t0, 1);
 
             $bytes = 0;
@@ -928,6 +928,55 @@ class V2DiagnoseRunner
      */
     public function analyse(V2Diagnosis $run, string $prompt, ?string $resume = null): array
     {
+        $this->modelPhase($run, 'model_dispatch');
+        $ok = false;
+        try {
+            $out = $this->invokeModel($run, $prompt, $resume);
+            $ok = empty($out['is_error']);
+            return $out;
+        } finally {
+            $this->modelPhase($run, null, $ok);
+            // Do not manufacture a duration when a reader stopped without a matching end signal.
+            $this->imageCalls = [];
+        }
+    }
+
+    /** Only matching reader signals can time a single image. Never persist the identifier or path. */
+    private array $imageCalls = [];
+
+    private function beginImage(V2Diagnosis $run, string $id): void
+    {
+        if ($run->origin === 'portal' && $id !== '' && !isset($this->imageCalls[$id])) {
+            $this->imageCalls[$id] = [PortalStep::start($run, 'image_read'), hrtime(true)];
+        }
+    }
+
+    private function endImage(string $id, bool $success): void
+    {
+        if (isset($this->imageCalls[$id])) {
+            [$row, $start] = $this->imageCalls[$id];
+            PortalStep::finish($row, $start, $success);
+            unset($this->imageCalls[$id]);
+        }
+    }
+
+    private ?string $phase = null;
+    private ?int $phaseId = null;
+    private int $phaseStart = 0;
+
+    private function modelPhase(V2Diagnosis $run, ?string $phase, bool $ok = true): void
+    {
+        if ($run->origin !== 'portal' || $phase === $this->phase) {
+            return;
+        }
+        PortalStep::finish($this->phaseId, $this->phaseStart, $ok);
+        $this->phase = $phase;
+        $this->phaseId = $phase ? PortalStep::start($run, $phase) : null;
+        $this->phaseStart = hrtime(true);
+    }
+
+    private function invokeModel(V2Diagnosis $run, string $prompt, ?string $resume): array
+    {
         if ($run->isGemini()) {
             $watch = ['phase' => $resume ? 2 : 0, 'views' => [], 'sheets' => [],
                       'sheets_total' => (int) ceil(((int) $run->patches) / 16)];
@@ -938,7 +987,7 @@ class V2DiagnoseRunner
                 }
             };
             return app(GeminiCli::class)->read($this->runDir($run), $prompt,
-                config('v2_diagnose.gemini.timeout'), $onTool, $resume, $run->claude_model);
+                config('v2_diagnose.gemini.timeout'), $onTool, $resume, $run->claude_model, $run);
         }
         return $run->isCodex() ? $this->codex($run, $prompt, $resume) : $this->claude($run, $prompt, $resume);
     }
@@ -1107,7 +1156,14 @@ TXT;
                 case 'error':
                     $state['error'] = (string) ($ev['message'] ?? 'stream error');
                     break;
+                case 'item.started':
+                    $item = $ev['item'] ?? [];
+                    if (($item['tool'] ?? '') === 'view_image') {
+                        $this->beginImage($run, (string) ($item['id'] ?? ''));
+                    }
+                    break;
                 case 'item.completed':
+                    $this->endImage((string) ($ev['item']['id'] ?? ''), ($ev['item']['status'] ?? '') !== 'failed');
                     $state['items']++;
                     foreach (self::codexToolCalls((array) ($ev['item'] ?? [])) as [$tool, $in, $id]) {
                         $this->recordTool($run, $tool, $in, $id);
@@ -1225,6 +1281,13 @@ TXT;
                 continue;
             }
             if (str_starts_with($line, '{"type":"user"')) {
+                if ($this->imageCalls) {
+                    foreach (json_decode($line, true)['message']['content'] ?? [] as $result) {
+                        if (($result['type'] ?? '') === 'tool_result') {
+                            $this->endImage((string) ($result['tool_use_id'] ?? ''), empty($result['is_error']));
+                        }
+                    }
+                }
                 // Tool results carry the images and are otherwise skipped; a
                 // permission denial is noted, so the audit knows the call
                 // had no effect.
@@ -1242,6 +1305,9 @@ TXT;
             } elseif (($ev['type'] ?? null) === 'assistant') {
                 foreach ($ev['message']['content'] ?? [] as $c) {
                     if (($c['type'] ?? null) === 'tool_use') {
+                        if (($c['name'] ?? '') === 'Read' && preg_match('/[.](jpg|jpeg|png)$/i', (string) ($c['input']['file_path'] ?? ''))) {
+                            $this->beginImage($run, (string) ($c['id'] ?? ''));
+                        }
                         $this->recordTool($run, (string) ($c['name'] ?? ''), (array) ($c['input'] ?? []), (string) ($c['id'] ?? ''));
                         $this->noteTool($run, (string) ($c['name'] ?? ''), (array) ($c['input'] ?? []), $watch);
                     }
@@ -1302,6 +1368,16 @@ TXT;
      */
     private function recordTool(V2Diagnosis $run, string $tool, array $in, string $id = ''): void
     {
+        if ($this->phase !== null) {
+            $path = (string) ($in['file_path'] ?? $in['path'] ?? '');
+            if ($tool === 'ViewImage' || ($tool === 'Read' && preg_match('/[.](?:jpg|png|jpeg)$/i', $path))) {
+                $this->modelPhase($run, 'image_review');
+            } elseif (in_array($tool, ['Write', 'Edit'], true)) {
+                $this->modelPhase($run, 'model_report');
+            } elseif ($this->phase === 'image_review') {
+                $this->modelPhase($run, 'model_tools');
+            }
+        }
         $dir = $this->runDir($run);
         $violation = $this->toolViolation($dir, $tool, $in);
         $entry = json_encode([

@@ -8,7 +8,7 @@ use Symfony\Component\Process\Process;
 final class GeminiCli
 {
     public function read(string $dir, string $prompt, int $timeout, ?callable $onTool = null,
-        ?string $resume = null, ?string $model = null): array
+        ?string $resume = null, ?string $model = null, ?\App\Models\V2Diagnosis $run = null): array
     {
         $root = rtrim(config('v2_diagnose.runs_dir'), '/') . '/';
         if (!str_starts_with($dir, $root)) {
@@ -22,7 +22,7 @@ final class GeminiCli
         if (!$crops && !$resume) {
             $survey = new Process([config('v2_diagnose.python'), 'tools/v2_tools.py', 'survey', '.', '12'],
                 $dir, null, null, 300);
-            $survey->run();
+            PortalStep::measure($run, 'survey', fn () => $survey->run());
             if (!$survey->isSuccessful() || empty(json_decode($survey->getOutput(), true)['ok'])) {
                 throw new \RuntimeException('Image survey failed.');
             }
@@ -52,6 +52,7 @@ final class GeminiCli
         $response = [];
         try {
             stream_set_timeout($socket, $timeout + 30);
+            PortalStep::measure($run, 'send_input', function () use ($request, $socket) {
             $wire = $request . "\n";
             while ($wire !== '') {
                 if (!$n = fwrite($socket, $wire)) {
@@ -59,6 +60,7 @@ final class GeminiCli
                 }
                 $wire = substr($wire, $n);
             }
+            });
             while (($line = fgets($socket, 8388608)) !== false) {
                 $event = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
                 if (!isset($event['read'])) {
