@@ -17,7 +17,7 @@ final class ExportPortalTiming extends Command
             $runs->where(fn($q)=>$q->where('updated_at','>=',now()->subHours(2))->orWhereNotIn('status',['failed','completed']));
         }
         foreach ($runs->select(['id','external_ref','status','events','created_at','received_at','started_at','processing_started_at','finished_at','result_available_at'])->lazyById(100) as $run) {
-            $spans=DB::table('portal_step_timings')->where('diagnosis_id',$run->id)->orderBy('id')->get(['id','step','state','started_at','finished_at','duration_ms']);
+            $spans=DB::table('portal_step_timings')->where('diagnosis_id',$run->id)->orderBy('id')->get(['id','step','state','started_at','finished_at','duration_ms','calls']);
             $events=json_decode($run->events??'[]',true)?:[];
             $legacy=[];
             foreach ($events as $i=>$event) {
