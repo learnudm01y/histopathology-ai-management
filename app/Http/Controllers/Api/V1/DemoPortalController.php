@@ -47,7 +47,7 @@ class DemoPortalController extends Controller
         $v = Validator::make($request->all(), [
             'reference'  => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
             'model'      => ['sometimes', 'required', 'string', 'max:87', 'prohibited_unless:engine,gemini'],
-            'engine'     => ['sometimes', 'required', 'string', 'in:claude,codex,gemini'],
+            'engine'     => ['sometimes', 'required', 'string', 'in:hcma-v1,claude,codex,gemini'],
             'slide_path' => ['required', 'string', 'max:1000'],
             'organ'      => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9 _-]+$/'],
             'stain'      => ['nullable', 'string', 'max:40', 'regex:/^[A-Za-z0-9 &-]+$/'],
@@ -63,7 +63,9 @@ class DemoPortalController extends Controller
             return $this->error('STAIN_REQUIRED', PortalOutcome::error('STAIN_REQUIRED')['message'], 422);
         }
         $model = $in['model'] ?? null;
-        $engine = $in['engine'] ?? 'claude';
+        // The portal names its first engine HCMA-V1 (owner decision, 25 Dec 2026);
+        // the former name is still accepted from a portal not yet updated.
+        $engine = ['hcma-v1' => 'claude'][$in['engine'] ?? 'hcma-v1'] ?? $in['engine'];
         if ($run = $this->analyses->find($in['reference'])) {
             if (($run->engine ?? 'claude') !== $engine || ($model !== null && ($run->options['gemini_model'] ?? null) !== $model)) {
                 return $this->error('ENGINE_CONFLICT', 'This reference belongs to another engine or model.', 409);
