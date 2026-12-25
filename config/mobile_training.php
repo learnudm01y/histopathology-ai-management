@@ -37,7 +37,8 @@ return [
             'about' => 'Sharper input, plus 560,000 more training images of eight tissues.',
             'caution' => 'The added images come from the same hospital as the validation set, and 47 validation '
                 . 'images were found among them. A high score here does not show that the model works in other '
-                . 'hospitals. Only the final test can show that.',
+                . 'hospitals. Only the final test can show that. On images from the other source it answers almost '
+                . 'everything and goes over the 2% error limit, so it is not ready for the app.',
         ],
     ],
 ];

@@ -268,6 +268,7 @@ class MobileTrainingMonitor
             'score'    => $s[$scope]['macro_f1']['mean'] ?? null,
             'spread'   => $s[$scope]['macro_f1']['sd'] ?? null,
             'answered' => $s['coverage']['mean'] ?? null,
+            'error'    => $s['risk']['mean'] ?? null,        // among the images it answers
             'recall'   => collect($s['recall'] ?? [])->map(fn ($r) => $r['mean'] ?? null)->all(),
         ];
     }

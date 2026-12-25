@@ -150,6 +150,11 @@
     function row(cells) { var tr = el('tr'); cells.forEach(function (c) { tr.appendChild(c instanceof Node ? c : el('td', c)); }); return tr; }
     function num(v, digits) { return el('td', v === null || v === undefined ? 'Not measured' : Number(v).toFixed(digits === undefined ? 3 : digits), 'mt-num'); }
     function share(v) { return el('td', v === null || v === undefined ? 'Not measured' : Math.round(v * 100) + '%', 'mt-num'); }
+    function errorShare(v) {
+        if (v === null || v === undefined) return share(v);
+        var over = v >= 0.025;  // the limit is 2%; allow for rounding and seed spread
+        return el('td', (v * 100).toFixed(1) + '%' + (over ? ', over the limit' : ''), 'mt-num' + (over ? ' text-danger font-weight-bold' : ''));
+    }
     function fill(node, children) { node.textContent = ''; children.forEach(function (c) { node.appendChild(c); }); }
     function when(iso) { return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Not yet'; }
     function duration(s) { var m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
@@ -234,7 +239,9 @@
         var measured = e.outside || e.same_source;
         fill($('mt-recall'), measured ? Object.keys(TISSUES).map(function (t) {
             return row([TISSUES[t], share(e.outside && e.outside.recall[t]), share(e.same_source && e.same_source.recall[t])]);
-        }).concat([row([el('td', 'Images it answers when held to 2% error', 'mt-wrap font-weight-bold'), share(e.outside && e.outside.answered), share(e.same_source && e.same_source.answered)])])
+        }).concat([
+            row([el('td', 'Images it answers instead of declining', 'mt-wrap font-weight-bold'), share(e.outside && e.outside.answered), share(e.same_source && e.same_source.answered)]),
+            row([el('td', 'Errors among those answers (limit 2%)', 'mt-wrap font-weight-bold'), errorShare(e.outside && e.outside.error), errorShare(e.same_source && e.same_source.error)])])
             : [row([(function () { var td = el('td', 'Measured when the training ends.', 'text-muted'); td.colSpan = 3; return td; })()])]);
         fill($('mt-decisions'), e.decisions.length ? e.decisions.map(function (d) {
             var box = el('div', null, 'mb-3'), ref = find(d.reference);
