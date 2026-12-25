@@ -99,7 +99,7 @@ class MobileTrainingTest extends TestCase
     public function test_a_finished_training_shows_its_scores_and_keeps_what_was_stored(): void
     {
         $summary = ['stanford_large' => ['headline' => ['macro_f1' => ['mean' => 0.97, 'sd' => 0.01]], 'full_9class' => ['macro_f1' => ['mean' => 0.9, 'sd' => 0]],
-            'coverage' => ['mean' => 0.8], 'recall' => ['STR' => ['mean' => 0.95]]], 'crcval7k' => ['skipped' => 'x']];
+            'coverage' => ['mean' => 0.8], 'risk' => ['mean' => 0.08], 'recall' => ['STR' => ['mean' => 0.95]]], 'crcval7k' => ['skipped' => 'x']];
         TrainingRun::forceCreate(['status' => 'processing', 'label_type' => 'tissue_tile', 'model_type' => 'small_cnn', 'epochs' => 30, 'learning_rate' => 0.1, 'n_classes' => 9,
             'gdrive_output_dir' => 'drive:x', 'metrics' => ['project' => 'mobile-training', 'experiment' => 'exp5_more_data', 'code_commit' => 'abc']]);
 
@@ -110,6 +110,7 @@ class MobileTrainingTest extends TestCase
         $this->assertNotNull($run->finished_at);
         $e = app(MobileTrainingMonitor::class)->page()['experiments'][0];
         $this->assertSame([0.97, 0.95, null], [$e['outside']['score'], $e['outside']['recall']['STR'], $e['same_source']]);
+        $this->assertSame(0.08, $e['outside']['error']);
         $this->assertFalse($e['active']);
     }
 
