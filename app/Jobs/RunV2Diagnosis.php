@@ -42,6 +42,20 @@ class RunV2Diagnosis implements ShouldQueue
     private const QUOTA_KEY = 'v2:quota_until';
 
     /**
+     * Each engine has its own subscription, so each has its own limit: a
+     * Diagnostic 3 run that met its limit no longer parks the V2 runs
+     * working beside it, nor they it.
+     */
+    public static function quotaKey(V2Diagnosis $run): string
+    {
+        return match (true) {
+            $run->isGemini() => 'v4:quota_until',
+            $run->isCodex() => 'v3:quota_until',
+            default => self::QUOTA_KEY,
+        };
+    }
+
+    /**
      * $analyseOnly: the slide was already tiled and prepared when the model's
      * usage limit stopped the run, so it resumes at the analysis.
      */
@@ -131,7 +145,7 @@ class RunV2Diagnosis implements ShouldQueue
 
             // The model's usage limit is shared: while it holds, wait for it
             // instead of spending a call that can only report it again.
-            if (($until = (int) Cache::get($run->isGemini() ? 'v4:quota_until' : self::QUOTA_KEY, 0)) > time()) {
+            if (($until = (int) Cache::get(self::quotaKey($run), 0)) > time()) {
                 $this->waitForQuota($run, $runner, Carbon::createFromTimestampUTC($until));
                 return;
             }
@@ -350,7 +364,7 @@ class RunV2Diagnosis implements ShouldQueue
      */
     private function waitForQuota(V2Diagnosis $run, V2DiagnoseRunner $runner, Carbon $until): void
     {
-        Cache::put($run->isGemini() ? 'v4:quota_until' : self::QUOTA_KEY, $until->timestamp, $until);
+        Cache::put(self::quotaKey($run), $until->timestamp, $until);
         // A parked run keeps its tiles, not its slide copy: a long batch parked
         // at once would otherwise hold every slide on disk (ensureSlide puts it back).
         $runner->dropSlide($run);
