@@ -39,6 +39,13 @@ Schedule::command('wsi:scan-and-upload --limit=200')
     ->withoutOverlapping(90)
     ->runInBackground();
 
+// ─── Mobile Training monitor ──────────────────────────────────────────
+// Reads the phone model's training state for /admin/mobile-training.
+Schedule::command('mobile-training:sync')
+    ->everyMinute()
+    ->withoutOverlapping(5)
+    ->runInBackground();
+
 // ─── WSI metadata enrichment ──────────────────────────────────────────
 // Backfills file_size_bytes, file_size_gb, and storage_link for samples
 // that are on Drive but were uploaded before metadata tracking was added.

@@ -60,6 +60,13 @@
             </div>
         </li>
 
+        <li class="nav-item {{ $routeName === 'admin.mobile-training' ? 'active' : '' }}">
+            <a class="nav-link" href="{{ route('admin.mobile-training') }}">
+                <i class="menu-icon mdi mdi-cellphone"></i>
+                <span class="menu-title">Mobile Training</span>
+            </a>
+        </li>
+
         <li class="nav-item {{ $routeName === 'admin.ai-workflow' ? 'active' : '' }}">
             <a class="nav-link" href="{{ route('admin.ai-workflow') }}">
                 <i class="menu-icon mdi mdi-microscope"></i>

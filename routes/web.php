@@ -8,6 +8,7 @@ use App\Http\Controllers\Admin\CasesController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\ImportsController;
 use App\Http\Controllers\Admin\InferenceController;
+use App\Http\Controllers\Admin\MobileTrainingController;
 use App\Http\Controllers\Admin\OperationsAuditController;
 use App\Http\Controllers\Admin\OperationsController;
 use App\Http\Controllers\Admin\SampleRejectionsController;
@@ -113,6 +114,10 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('operations/audit/{operation}/pods',           [OperationsAuditController::class, 'pods'])->name('operations.audit.pods');
         Route::post('operations/audit/{operation}/assign-pod',    [OperationsAuditController::class, 'assignPod'])->name('operations.audit.assign-pod');
         Route::delete('operations/audit/{operation}',             [OperationsAuditController::class, 'destroy'])->name('operations.audit.destroy');
+
+        // Mobile Training — live view of the phone model's training. Read-only.
+        Route::get('mobile-training',        [MobileTrainingController::class, 'index'])->name('mobile-training');
+        Route::get('mobile-training/status', [MobileTrainingController::class, 'status'])->name('mobile-training.status');
 
         // AI Diagnosis Test (formerly 'output')
         Route::get('ai-diagnosis-test', [InferenceController::class, 'index'])->name('ai-diagnosis-test');
