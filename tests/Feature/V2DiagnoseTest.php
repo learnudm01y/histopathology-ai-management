@@ -1838,6 +1838,43 @@ class V2DiagnoseTest extends TestCase
         $this->assertNotNull($runner->toolViolation($dir, 'Write', ['file_path' => 'notes.txt']));
     }
 
+    public function test_a_call_that_meets_a_sign_in_being_renewed_is_made_again(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('the stand-in CLI is a shell script');
+        }
+        $s = $this->sample();
+        $run = V2Diagnosis::create(['sample_id' => $s->id, 'organ' => 'Breast', 'status' => 'analysing', 'patches' => 32]);
+        $runner = app(\App\Services\V2DiagnoseRunner::class);
+        File::ensureDirectoryExists($runner->runDir($run));
+
+        // The first call stops as the CLI did on the server (2026-12-25) while
+        // another process renewed the sign-in; the next one answers.
+        $bin = storage_path('framework/testing/fake_claude_login.sh');
+        @unlink("{$bin}.calls");
+        File::put($bin, "#!/bin/sh\ncat > /dev/null\necho call >> '{$bin}.calls'\n"
+            . "if [ \$(wc -l < '{$bin}.calls') -eq 1 ]; then echo 'Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.'; exit 1; fi\n"
+            . "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"DONE\",\"session_id\":\"s1\",\"total_cost_usd\":0}'\n");
+        chmod($bin, 0755);
+        config(['v2_diagnose.claude.binary' => $bin, 'v2_diagnose.claude.login_retry_seconds' => 0, 'v2_diagnose.claude.home' => null]);
+
+        $out = $runner->claude($run, 'Read the slide.');
+
+        $this->assertSame('DONE', $out['result']);
+        $this->assertCount(2, file("{$bin}.calls"), 'called once more, not more');
+        $this->assertCount(2, file($runner->runDir($run) . '/claude_calls.jsonl'), 'both calls stay on record');
+
+        // A call that fails for any other reason is not repeated.
+        File::put("{$bin}.calls", "call\ncall\ncall\n");
+        File::put($bin, "#!/bin/sh\ncat > /dev/null\necho call >> '{$bin}.calls'\n"
+            . "echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Prompt is too long\",\"session_id\":\"s2\"}'\n");
+        $out = $runner->claude($run, 'Read the slide.');
+        $this->assertTrue($out['is_error']);
+        $this->assertCount(4, file("{$bin}.calls"));
+        @unlink($bin);
+        @unlink("{$bin}.calls");
+    }
+
     public function test_a_codex_code_cell_is_judged_by_the_calls_it_makes(): void
     {
         $s = $this->sample();

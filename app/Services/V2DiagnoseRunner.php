@@ -185,15 +185,23 @@ class V2DiagnoseRunner
             if ($run) {
                 $this->mark($run, 'tiling', 'Finding the tissue on the slide');
             }
-            $t0 = microtime(true);
-            $result = PortalStep::measure($run, 'tiling', fn () => $this->python([
-                base_path('scripts/v2_tools.py'), 'tile', $build, "{$build}/{$slide}",
-                '--patch', (string) $t['patch_size'],
-                '--mpp', (string) $t['target_mpp'],
-                '--workers', (string) max(1, $t['workers']),
-                '--stored-px', (string) $t['stored_px'],
-            ], 6 * 3600, false, $env));
-            $seconds['tile'] = round(microtime(true) - $t0, 1);
+            // Cutting is the one step that needs most of the server: it waits
+            // for a free slot, outside the measured step so that "tiling"
+            // stays the cutting time alone.
+            $slot = $this->heavySlot($run);
+            try {
+                $t0 = microtime(true);
+                $result = PortalStep::measure($run, 'tiling', fn () => $this->python([
+                    base_path('scripts/v2_tools.py'), 'tile', $build, "{$build}/{$slide}",
+                    '--patch', (string) $t['patch_size'],
+                    '--mpp', (string) $t['target_mpp'],
+                    '--workers', (string) max(1, $t['workers']),
+                    '--stored-px', (string) $t['stored_px'],
+                ], 6 * 3600, false, $env));
+                $seconds['tile'] = round(microtime(true) - $t0, 1);
+            } finally {
+                $this->releaseHeavySlot($slot);
+            }
             if (empty($result['patches_extracted'])) {
                 throw new \RuntimeException('Tiling produced no tissue tiles.');
             }
@@ -231,6 +239,57 @@ class V2DiagnoseRunner
             }
         }
         return $final;
+    }
+
+    /**
+     * Take one of the config('v2_diagnose.heavy.slots') slots for cutting a
+     * slide, waiting for one to come free. A slot is an exclusive lock on its
+     * own file, so a worker that dies frees it at once; a cache lock would
+     * hold the others back until it expired. Returns the open lock file.
+     *
+     * @return resource
+     */
+    public function heavySlot(?V2Diagnosis $run = null)
+    {
+        $cfg = config('v2_diagnose.heavy');
+        $slots = max(1, (int) ($cfg['slots'] ?? 1));
+        $dir = rtrim((string) $cfg['dir'], '/\\');
+        File::ensureDirectoryExists($dir);
+        $deadline = microtime(true) + max(0, (int) ($cfg['wait'] ?? 3600));
+        $told = false;
+        while (true) {
+            for ($i = 0; $i < $slots; $i++) {
+                $fh = fopen("{$dir}/slot-{$i}.lock", 'c');
+                if ($fh === false) {
+                    throw new \RuntimeException("Could not open the tiling slot file in {$dir}.");
+                }
+                if (flock($fh, LOCK_EX | LOCK_NB)) {
+                    if ($run && $told) {
+                        $this->mark($run, 'tiling', 'Finding the tissue on the slide');
+                    }
+                    return $fh;
+                }
+                fclose($fh);
+            }
+            if (microtime(true) >= $deadline) {
+                throw new \RuntimeException('The slide waited too long for its turn to be cut into tiles; '
+                    . 'the server was busy with other slides.');
+            }
+            if ($run && ! $told) {
+                $this->mark($run, 'tiling', 'Waiting for another slide to finish being cut');
+                $told = true;
+            }
+            usleep((int) (config('v2_diagnose.heavy.poll_ms', 2000) * 1000));
+        }
+    }
+
+    /** @param resource $slot from heavySlot() */
+    public function releaseHeavySlot($slot): void
+    {
+        if (is_resource($slot)) {
+            flock($slot, LOCK_UN);
+            fclose($slot);
+        }
     }
 
     /**
@@ -871,7 +930,30 @@ class V2DiagnoseRunner
         return $cmd;
     }
 
-    public function claude(V2Diagnosis $run, string $prompt, ?string $resume = null): array
+    /**
+     * Several model processes share one sign-in. When its token is due, the
+     * first one renews it and a process starting in the same moment stops at
+     * once with "another Claude Code process is refreshing it" (seen on the
+     * server 2026-12-25), before it has read anything. Such a call is made
+     * again after a pause instead of failing the run.
+     */
+    public static function loginBusy(string $output): bool
+    {
+        return (bool) preg_match('/Failed to refresh OAuth token|another Claude Code process is refreshing/i', $output);
+    }
+
+    /** Calls made again after a busy sign-in, and the pause before each. */
+    private const LOGIN_RETRIES = 2;
+
+    private function loginPause(int $attempt): void
+    {
+        $seconds = (int) config('v2_diagnose.claude.login_retry_seconds', 20) * $attempt;
+        if ($seconds > 0) {
+            sleep($seconds);
+        }
+    }
+
+    public function claude(V2Diagnosis $run, string $prompt, ?string $resume = null, int $attempt = 0): array
     {
         $cfg = config('v2_diagnose.claude');
         $dir = $this->runDir($run);
@@ -888,6 +970,7 @@ class V2DiagnoseRunner
                   'sheets_total' => (int) ceil(((int) $run->patches) / 16)];
         $resultLine = null;
         $buf = '';
+        $head = '';   // the start of the stream, where a sign-in failure shows
 
         // Read the stream as it arrives rather than at the end: the lines that
         // carry the images the model looked at run to megabytes, and only the
@@ -896,11 +979,15 @@ class V2DiagnoseRunner
         while ($process->isRunning()) {
             usleep(300_000);
             $process->checkTimeout();
-            $buf .= $process->getIncrementalOutput();
+            $chunk = $process->getIncrementalOutput();
+            $head .= strlen($head) < 8000 ? substr($chunk, 0, 8000 - strlen($head)) : '';
+            $buf .= $chunk;
             $process->clearOutput();
             $buf = $this->consumeStream($run, $buf, $watch, $resultLine);
         }
-        $this->consumeStream($run, $buf . $process->getIncrementalOutput() . "\n", $watch, $resultLine);
+        $chunk = $process->getIncrementalOutput();
+        $head .= strlen($head) < 8000 ? substr($chunk, 0, 8000 - strlen($head)) : '';
+        $this->consumeStream($run, $buf . $chunk . "\n", $watch, $resultLine);
 
         $stdout = trim((string) $resultLine);
         $stderr = trim($process->getErrorOutput());
@@ -915,6 +1002,12 @@ class V2DiagnoseRunner
         $run->update(['raw_output' => trim(($run->raw_output ?? '') . "\n" . $entry)]);
 
         $json = json_decode($stdout, true);
+        if ((! is_array($json) || ! empty($json['is_error'])) && $attempt < self::LOGIN_RETRIES
+            && self::loginBusy($head . "\n" . $stdout . "\n" . $stderr)) {
+            Log::warning('[V2Diagnose] sign-in busy, calling again', ['run' => $run->id, 'attempt' => $attempt + 1]);
+            $this->loginPause($attempt + 1);
+            return $this->claude($run, $prompt, $resume, $attempt + 1);
+        }
         if (! is_array($json)) {
             throw new \RuntimeException('The analysis engine returned no result (exit '
                 . $process->getExitCode() . '): ' . mb_substr($stderr ?: $stdout, 0, 800));
@@ -2207,6 +2300,13 @@ TXT;
         $cost = 0.0;
         foreach ($procs as $name => [$process, $folder, $n]) {
             $process->wait();
+            // Readers start together, so one may find the sign-in being renewed by another.
+            for ($try = 1; $try <= self::LOGIN_RETRIES
+                && self::loginBusy($process->getOutput() . "\n" . $process->getErrorOutput()); $try++) {
+                $this->loginPause($try);
+                $process = $process->restart();
+                $process->wait();
+            }
             [$calls, $result, $outside] = self::readTypeCheckStream((string) $process->getOutput(), $folder);
             file_put_contents("{$folder}/tool_calls.jsonl", implode('', array_map(
                 fn ($c) => json_encode($c, JSON_UNESCAPED_SLASHES) . "\n", $calls)));

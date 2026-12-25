@@ -39,6 +39,9 @@ return [
         // HOME for the CLI when the worker user is not the one logged in to
         // Claude (e.g. www-data). Leave empty to inherit the worker's own.
         'home'      => env('V2_CLAUDE_HOME'),
+        // Pause before a call that met a sign-in being renewed by another
+        // process is made again (twice at most, the second pause doubled).
+        'login_retry_seconds' => (int) env('V2_CLAUDE_LOGIN_RETRY_SECONDS', 20),
     ],
 
     'gemini_queue' => 'v4',
@@ -132,6 +135,21 @@ return [
         // from the slide only where they cut a crop. On a 40x slide that is
         // 11x faster than storing full-resolution tiles (2026-11-25).
         'stored_px'        => (int) env('V2_STORED_PX', 1000),
+    ],
+
+    // ── Slides cut at once ──────────────────────────────────────────────
+    // Several runs work in parallel (one worker each), but cutting a slide
+    // into tiles takes both cores and ~1.3 GB (a 600 MB slide, measured on
+    // the server 2026-12-25: 72 s, free memory 2.7 → 1.6 GB). Only this many
+    // slides are cut at once across every worker; the others wait their turn
+    // and their model reading, which is mostly waiting on the model, still
+    // runs side by side. Raise it with the server's memory.
+    'heavy' => [
+        'slots' => (int) env('V2_HEAVY_SLOTS', 1),
+        // A run that waits longer than this for its turn fails with a clear reason.
+        'wait'  => (int) env('V2_HEAVY_WAIT', 3600),
+        // One lock file per slot; the system frees it when its holder dies.
+        'dir'   => env('V2_HEAVY_DIR', storage_path('app/v2_heavy')),
     ],
 
     // Slides prepared once — tiles, view images, sheets, density and the slide
