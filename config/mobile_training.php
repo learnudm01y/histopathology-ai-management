@@ -1,0 +1,43 @@
+<?php
+
+/*
+ * Mobile Training: the small tissue classifier for the offline phone app.
+ *
+ * The training runs on a rented GPU machine. Every minute the portal reads its state over SSH with
+ * a key that can run one read-only command there, and keeps it in training_runs. The page only
+ * reads; it cannot start, stop or change a training.
+ */
+return [
+    'project'  => 'mobile-training',
+    'pod_id'   => env('MOBILE_TRAINING_POD_ID'),
+    'ssh_key'  => env('MOBILE_TRAINING_SSH_KEY', '/etc/histo-mobile-training/id_ed25519'),
+    'ssh_user' => env('MOBILE_TRAINING_SSH_USER', 'root'),
+    'repeats'  => 3,           // every experiment is trained this many times, from different random starts
+    'stale_after_minutes' => 5,
+
+    'experiments' => [
+        'exp0_64px_112um' => [
+            'title' => 'Current recipe',
+            'images' => 100000,
+            'about' => 'The method of the model now in the app, wide view (112 µm), 64 px input.',
+        ],
+        'exp0b_64px_64um' => [
+            'title' => 'Reference',
+            'images' => 100000,
+            'about' => 'Same method, narrower view (64 µm), 64 px input. New versions are compared with this one.',
+        ],
+        'exp1_128px_64um' => [
+            'title' => 'Sharper input',
+            'images' => 100000,
+            'about' => 'The reference with a 128 px input.',
+        ],
+        'exp5_more_data' => [
+            'title' => 'More training data',
+            'images' => 660000,
+            'about' => 'Sharper input, plus 560,000 more training images of eight tissues.',
+            'caution' => 'The added images come from the same hospital as the validation set, and 47 validation '
+                . 'images were found among them. A high score here does not show that the model works in other '
+                . 'hospitals. Only the final test can show that.',
+        ],
+    ],
+];

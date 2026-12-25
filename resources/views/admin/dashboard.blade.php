@@ -12,6 +12,8 @@
     </nav>
 </div>
 
+@include('admin.partials.mobile-training-card')
+
 {{-- ── Running Operations ───────────────────────────────────────────────────
      Work in flight, at the top because it is the one thing on this page that
      changes while you watch it. The bars are refreshed from
