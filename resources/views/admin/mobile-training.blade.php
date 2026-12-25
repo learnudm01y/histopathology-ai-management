@@ -153,7 +153,7 @@
     function errorShare(v) {
         if (v === null || v === undefined) return share(v);
         var over = v >= 0.025;  // the limit is 2%; allow for rounding and seed spread
-        return el('td', (v * 100).toFixed(1) + '%' + (over ? ', over the limit' : ''), 'mt-num' + (over ? ' text-danger font-weight-bold' : ''));
+        return el('td', (v * 100).toFixed(1) + '%', 'mt-num' + (over ? ' text-danger font-weight-bold' : ''));
     }
     function fill(node, children) { node.textContent = ''; children.forEach(function (c) { node.appendChild(c); }); }
     function when(iso) { return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Not yet'; }
