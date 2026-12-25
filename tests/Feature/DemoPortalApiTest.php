@@ -104,11 +104,17 @@ class DemoPortalApiTest extends TestCase
         $post('codex')->assertStatus(202)->assertJsonPath('data.reader', 'v2');
         $post('codex')->assertOk()->assertJsonPath('data.reader', 'v2');
         $post('claude')->assertStatus(409);
+        $post('hcma-v1')->assertStatus(409);
         $this->assertDatabaseHas('v2_diagnoses', ['external_ref' => 'DM-1', 'engine' => 'codex']);
         Queue::assertPushedOn(config('v2_diagnose.codex_queue'), RunV2Diagnosis::class);
         Queue::assertPushed(RunV2Diagnosis::class, 1);
         $this->submit('DM-2')->assertStatus(202)->assertJsonPath('data.reader', 'v1');
         Queue::assertPushedOn(config('demo_portal.queue'), RunV2Diagnosis::class);
+        // The portal's name for the first engine: the same run as before, idempotent.
+        $first = ['reference' => 'DM-3', 'slide_path' => $this->handoff . '/DM-1/slide.svs', 'organ' => 'breast', 'stain' => 'H&E'];
+        $this->api()->postJson('/api/v1/demo/analyses', $first + ['engine' => 'hcma-v1'])->assertStatus(202)->assertJsonPath('data.reader', 'v1');
+        $this->api()->postJson('/api/v1/demo/analyses', $first + ['engine' => 'hcma-v1'])->assertOk();
+        $this->assertDatabaseHas('v2_diagnoses', ['external_ref' => 'DM-3', 'engine' => 'claude']);
     }
 
     public function test_gemini_requires_readiness_and_has_a_dedicated_worker_and_portal(): void
