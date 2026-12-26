@@ -39,6 +39,7 @@
 | `research/HISTO_AI/<مجلد>` | مجلدات البحث والتجارب | `/var/www/HISTO_AI` |
 | `claude/home` | إعدادات Claude الذي يشغّل التشخيص (بدون تسجيل الدخول) | `/var/lib/histo-claude` |
 | `claude/projects/<مجلد>` | المحادثة الكاملة لكل جلسة تشخيص، عدا تحليلات البوابة | `/var/lib/histo-claude/.claude/projects` |
+| `codex/sessions/<سنة>/<شهر>/<يوم>` | السجل الكامل لكل قراءة في التشخيص 3، ملف لكل يوم | `/var/lib/histo-codex/sessions` |
 | `demo/code` | كود موقع العرض التجريبي (بدون `.env`) | `/var/www/histopathology-demo` |
 | `root/histo_backup_20260812` | نسخة يدوية قديمة من أغسطس | `/root/histo_backup_20260812_221403` |
 | `home/histo-rdb` | ملفات سطح المكتب البعيد | `/home/histo-rdb` |
@@ -126,6 +127,17 @@ D=/var/www/html/histopathology-ai-management/storage/app/v2_diagnose
 mkdir -p $D
 for f in current/app/v2_diagnose/*.tar.zst; do tar --zstd -xpf "$f" -C $D; done
 ```
+
+ولاسترجاع سجلات قراءات التشخيص 3 كلها:
+
+```bash
+D=/var/lib/histo-codex/sessions
+mkdir -p $D
+find current/codex/sessions -name '*.tar.zst' -exec tar --zstd -xpf {} -C $D \;
+chown -R www-data:www-data /var/lib/histo-codex
+```
+
+سجلات يومي 17 و18 ديسمبر 2026 نُقلت يدوياً قبل أن تدخل النسخ اليومي، فهي في مجلد `codex/sessions/2026/12/` على درايف خارج `current/`، ملفات عادية غير مضغوطة ولا مشفرة، ومعها `manifest_17.md5` و`manifest_18.md5` لفحصها. تُنسخ إلى المجلد نفسه بـ `rclone copy`.
 
 ### 6. إنشاء بيانات الدخول من جديد
 

@@ -281,5 +281,23 @@ class DumpRewriteTest(unittest.TestCase):
         self.assertLessEqual(len(rt.scratch_name("x" * 80)), 64)
 
 
+class SplitTest(unittest.TestCase):
+    def test_reading_logs_are_one_archive_per_day(self):
+        with tempfile.TemporaryDirectory() as base:
+            for day in ["2026/12/19", "2026/12/20", "2027/01/01"]:
+                write(os.path.join(base, *day.split("/"), "rollout.jsonl"), "{}")
+            write(os.path.join(base, "2026", "index.txt"), "loose")
+            dirs, loose = hb.split_dirs(base, sorted(os.listdir(base)), 3, [])
+            self.assertEqual(dirs, ["2026/12/19", "2026/12/20", "2027/01/01"])
+            self.assertEqual(loose, ["2026/index.txt"])
+            # One level, as split=True always meant: every top folder its own archive.
+            self.assertEqual(hb.split_dirs(base, sorted(os.listdir(base)), 1, []), (["2026", "2027"], []))
+
+    def test_the_reading_logs_unit_is_listed(self):
+        unit = [a for a in hb.ARCHIVES if a["name"] == "codex/sessions"]
+        self.assertEqual(len(unit), 1)
+        self.assertEqual(unit[0]["split"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

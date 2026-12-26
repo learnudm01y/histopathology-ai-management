@@ -9,8 +9,9 @@ Each run:
   2. System     server configuration (nginx, supervisor, systemd units, TLS
                 certificates, PHP, MySQL, cron, SSH public keys, package lists,
                 Python package versions) as one dated archive, only when it changed.
-  3. Archives   application data, trained model heads, research folders and every
-                diagnosis run, each as a .tar.zst. A unit is re-archived only when
+  3. Archives   application data, trained model heads, research folders, every
+                diagnosis run and the reading logs (one archive per day), each as
+                a .tar.zst. A unit is re-archived only when
                 one of its files changed (size, mtime, mode, owner). The previous
                 archive is moved to history/<date>/ — never overwritten — so any
                 day in the last HISTORY_DAYS can be restored.
@@ -172,8 +173,9 @@ SECRET_PATHS = ["*etc/letsencrypt/keys", "*etc/letsencrypt/accounts", "*.config/
 
 # Archive units. `base` is where the archive restores to. `split` makes every
 # sub-directory its own archive (one diagnosis run, one research folder), so a
-# change to one run re-uploads that run only. `include` limits the unit to the
-# listed top-level names; `exclude` patterns match paths relative to `base`.
+# change to one run re-uploads that run only; `split=N` does so N levels down
+# (files met on the way go into one `_files` archive). `include` limits the unit
+# to the listed top-level names; `exclude` patterns match paths relative to `base`.
 # `portal` marks the demo portal's own data (PORTAL_DATA_TO_CLOUD). The V2 runs
 # and transcripts of portal analyses are found per run (portal_reason).
 ARCHIVES = [
@@ -201,6 +203,10 @@ ARCHIVES = [
     dict(name="claude/home", base="/var/lib/histo-claude",
          exclude=[".cache", ".local", "speedtest", ".claude/projects"]),
     dict(name="claude/projects", base="/var/lib/histo-claude/.claude/projects", split=True),
+    # The full log of every Diagnostic 3 reading. Its CLI files them under
+    # <year>/<month>/<day>, so split=3 makes one archive per day and a
+    # finished day is never uploaded again.
+    dict(name="codex/sessions", base="/var/lib/histo-codex/sessions", split=3),
     dict(name="demo/code", base=DEMO,
          exclude=["frontend/node_modules", "frontend/.next", "backend/vendor", "backend/storage",
                   "*/node_modules"]),
@@ -535,6 +541,30 @@ def scan(base, members, exclude=(), max_file=None, withheld=None):
     return entries, h.hexdigest(), counts[0], counts[1]
 
 
+def split_dirs(base, children, depth, exclude):
+    """The directories `depth` levels below base (paths relative to base), and
+    the files and links met on the way down, which share one `_files` unit."""
+    dirs, loose, level = [], [], list(children)
+    for d in range(depth):
+        deeper = []
+        for rel in level:
+            full = os.path.join(base, rel)
+            if not os.path.isdir(full) or os.path.islink(full):
+                loose.append(rel)
+            elif d == depth - 1:
+                dirs.append(rel)
+            else:
+                try:
+                    names = sorted(os.listdir(full))
+                except OSError as e:
+                    log(f"  [skip] {full}: {e}")
+                    continue
+                deeper += [f"{rel}/{n}" for n in names
+                           if not any(fnmatch.fnmatchcase(f"{rel}/{n}", p) for p in exclude)]
+        level = deeper
+    return dirs, loose
+
+
 def expand_units(only):
     """Turn ARCHIVES into concrete units: (name, base, members, exclude)."""
     units = []
@@ -553,12 +583,9 @@ def expand_units(only):
             children = [c for c in children if c in a["include"]]
         children = [c for c in children if not any(fnmatch.fnmatchcase(c, p) for p in exclude)]
         if a.get("split"):
-            loose = []
-            for c in children:
-                if os.path.isdir(os.path.join(base, c)) and not os.path.islink(os.path.join(base, c)):
-                    units.append((f"{a['name']}/{c}", base, [c], exclude))
-                else:
-                    loose.append(c)
+            dirs, loose = split_dirs(base, children, int(a["split"]), exclude)  # True = 1 level
+            for c in dirs:
+                units.append((f"{a['name']}/{c}", base, [c], exclude))
             if loose:
                 units.append((f"{a['name']}/_files", base, loose, exclude))
         elif children:
