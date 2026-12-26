@@ -29,6 +29,14 @@ class MobileTrainingMonitor
     {
         $snapshot = array_merge($this->snapshot(), ['checked_at' => now()->toIso8601String(), 'problem' => null]);
 
+        // Between rounds there is no machine: it is deleted once its results are archived.
+        if (! config('mobile_training.pod_id')) {
+            $snapshot = array_merge($snapshot, ['machine' => ['running' => false, 'gpu' => null], 'gpu' => null]);
+            Cache::forever(self::SNAPSHOT, $snapshot);
+
+            return $snapshot;
+        }
+
         try {
             $pod = $this->pod();
             $snapshot['machine'] = [
@@ -63,7 +71,7 @@ class MobileTrainingMonitor
 
     private function pod(): array
     {
-        $id = config('mobile_training.pod_id') ?: throw new RuntimeException('MOBILE_TRAINING_POD_ID is not set.');
+        $id = config('mobile_training.pod_id');
         $key = ServerName::whereNotNull('runpod_api_key')->first()?->runpod_api_key
             ?? throw new RuntimeException('No server has a RunPod key.');
 
