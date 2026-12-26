@@ -136,6 +136,17 @@ class MobileTrainingTest extends TestCase
         $this->assertStringNotContainsString('secret-key', app(MobileTrainingMonitor::class)->sync()['problem']);
     }
 
+    public function test_with_no_machine_between_rounds_nothing_is_asked_and_nothing_is_wrong(): void
+    {
+        config(['mobile_training.pod_id' => null]);
+        Http::fake();
+
+        $this->artisan('mobile-training:sync')->expectsOutput('The machine is off.')->assertSuccessful();
+
+        Http::assertNothingSent();
+        $this->assertNull(app(MobileTrainingMonitor::class)->snapshot()['problem']);
+    }
+
     public function test_a_stopped_machine_leaves_the_training_paused(): void
     {
         app(MobileTrainingMonitor::class)->store($this->feed(['s0' => $this->repeat('running', 3)]));
