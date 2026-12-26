@@ -1848,12 +1848,12 @@ class V2DiagnoseTest extends TestCase
         $runner = app(\App\Services\V2DiagnoseRunner::class);
         File::ensureDirectoryExists($runner->runDir($run));
 
-        // The first call stops as the CLI did on the server (2026-12-25) while
-        // another process renewed the sign-in; the next one answers.
+        // The first call stops as the CLI does while
+        // another process renews the sign-in; the next one answers.
         $bin = storage_path('framework/testing/fake_claude_login.sh');
         @unlink("{$bin}.calls");
         File::put($bin, "#!/bin/sh\ncat > /dev/null\necho call >> '{$bin}.calls'\n"
-            . "if [ \$(wc -l < '{$bin}.calls') -eq 1 ]; then echo 'Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.'; exit 1; fi\n"
+            . "if [ \$(wc -l < '{$bin}.calls') -eq 1 ]; then echo 'Failed to refresh OAuth token: another CLI process is refreshing it or exited mid-refresh.'; exit 1; fi\n"
             . "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"DONE\",\"session_id\":\"s1\",\"total_cost_usd\":0}'\n");
         chmod($bin, 0755);
         config(['v2_diagnose.claude.binary' => $bin, 'v2_diagnose.claude.login_retry_seconds' => 0, 'v2_diagnose.claude.home' => null]);
