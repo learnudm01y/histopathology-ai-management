@@ -96,8 +96,8 @@ class V2ParallelRunsTest extends TestCase
 
     public function test_a_sign_in_being_renewed_by_another_process_is_recognised(): void
     {
-        // As the CLI printed it on the server, 2026-12-25.
-        $this->assertTrue(V2DiagnoseRunner::loginBusy('Failed to refresh OAuth token: another Claude Code process is '
+        // The message the CLI prints while another process renews the sign-in.
+        $this->assertTrue(V2DiagnoseRunner::loginBusy('Failed to refresh OAuth token: another CLI process is '
             . 'refreshing it or exited mid-refresh. This is usually transient; retry in a minute'));
         $this->assertFalse(V2DiagnoseRunner::loginBusy('{"type":"result","is_error":true,"result":"Prompt is too long"}'));
         $this->assertFalse(V2DiagnoseRunner::loginBusy('You have hit your session limit'));

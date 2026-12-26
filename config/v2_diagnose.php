@@ -139,8 +139,7 @@ return [
 
     // ── Slides cut at once ──────────────────────────────────────────────
     // Several runs work in parallel (one worker each), but cutting a slide
-    // into tiles takes both cores and ~1.3 GB (a 600 MB slide, measured on
-    // the server 2026-12-25: 72 s, free memory 2.7 → 1.6 GB). Only this many
+    // into tiles takes most of the server's processor and memory. Only this many
     // slides are cut at once across every worker; the others wait their turn
     // and their model reading, which is mostly waiting on the model, still
     // runs side by side. Raise it with the server's memory.

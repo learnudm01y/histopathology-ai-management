@@ -933,13 +933,13 @@ class V2DiagnoseRunner
     /**
      * Several model processes share one sign-in. When its token is due, the
      * first one renews it and a process starting in the same moment stops at
-     * once with "another Claude Code process is refreshing it" (seen on the
-     * server 2026-12-25), before it has read anything. Such a call is made
-     * again after a pause instead of failing the run.
+     * once, saying another process is refreshing it, before it has read
+     * anything. Such a call is made again after a pause instead of failing
+     * the run.
      */
     public static function loginBusy(string $output): bool
     {
-        return (bool) preg_match('/Failed to refresh OAuth token|another Claude Code process is refreshing/i', $output);
+        return (bool) preg_match('/Failed to refresh OAuth token|another [\w ]{1,40} process is refreshing/i', $output);
     }
 
     /** Calls made again after a busy sign-in, and the pause before each. */
